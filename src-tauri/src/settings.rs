@@ -1,5 +1,6 @@
 use tauri::{Emitter, Manager};
 use tauri_plugin_store::StoreExt;
+use turnout_core::import::StationImportSettings;
 
 use crate::error::{CommandError, CommandResult};
 
@@ -21,6 +22,8 @@ const ORM_CONTROLS_KEY: &str = "orm_controls";
 const ORM_THEME_MIGRATED_KEY: &str = "orm_theme_chosen_v1";
 /// The ORM option (the style's `global-state` key) for the overlay theme.
 const ORM_THEME_OPTION: &str = "theme";
+/// Store key of the station, track-kind and signal import options.
+const STATION_IMPORT_KEY: &str = "station_import";
 
 /// Bundle identifier (from `tauri.conf.json`). Locates the on-disk settings store
 /// before the Tauri store plugin is initialised.
@@ -171,6 +174,9 @@ pub struct Settings {
     pub orm_controls: String,
     #[serde(default)]
     pub network: NetworkSettings,
+    /// Station, track-kind and signal options of the OSM import.
+    #[serde(default)]
+    pub station_import: StationImportSettings,
 }
 
 fn default_true() -> bool {
@@ -209,6 +215,7 @@ impl Default for Settings {
             tutorial_completed: false,
             orm_controls: default_orm_controls(),
             network: NetworkSettings::default(),
+            station_import: StationImportSettings::default(),
         }
     }
 }
@@ -257,6 +264,9 @@ pub fn load(app: &tauri::AppHandle) -> Settings {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true),
         },
+        station_import: store.get(STATION_IMPORT_KEY)
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default(),
     }
 }
 
@@ -327,6 +337,7 @@ pub fn set_settings(app: tauri::AppHandle, settings: Settings) -> CommandResult<
     store.set("gpu_adapter", serde_json::json!(settings.gpu_adapter));
     store.set("crash_reporting", serde_json::json!(settings.network.crash_reporting));
     store.set(ORM_CONTROLS_KEY, serde_json::json!(settings.orm_controls));
+    store.set(STATION_IMPORT_KEY, serde_json::json!(settings.station_import));
     // Completion only ever goes false→true (the tour finishing). OR against the
     // stored value so a save from a settings window that loaded a stale `false`
     // can't un-complete the tutorial.

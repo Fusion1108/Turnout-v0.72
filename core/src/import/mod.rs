@@ -13,12 +13,26 @@ use std::collections::{HashMap, HashSet};
 
 use crate::geo::latlon_to_mercator;
 use crate::nrc1::NrclipFile;
-use crate::types::{Track, TrackKind, TrackKindHorizon, TrackTexture, ModMeta, ModRelFile};
+use crate::types::{TrackKind, ModMeta};
 
 mod build;
+mod catalog;
+mod crossings;
+mod features;
+mod geometry;
+mod network;
+mod planner;
+mod platforms;
+mod settings;
+mod signals;
 mod simplify;
+mod stations;
 
 use build::{attach_branches, build_track_nodes, serialize_to_nrclip};
+use planner::Planner;
+pub use catalog::{Category, TrackCatalog, TRACKPACK_SPEEDS_KMH, TRACKPACK_WORKSHOP_ID};
+pub use features::overpass_query;
+pub use settings::{DowngradeReport, ImportExtras, ImportReport, RequiredMod, StationImportSettings, StationReport, TrackSource};
 use simplify::{simplify_routes, subdivide_long_segments};
 
 const MODEL_VERSION: u32 = 226;
@@ -31,7 +45,7 @@ const BRANCH_OFFSET: f64 = 5.0; // meters — nudge branch root away from parent
 const EARTH_RADIUS: f64 = 6_378_137.0;
 
 type VanillaTrackData = (Vec<(i32, TrackKind)>, Vec<ModMeta>);
-type PipelineResult = (Vec<Track>, Vec<Vec<(usize, f64, f64)>>, RouteData, OsmData);
+type PreparedRoutes = (Vec<Vec<(usize, f64, f64)>>, RouteData, OsmData);
 
 // Vanilla game track type keys
 const TRACK_TYPE_HIGH_SPEED: i32 = 1;
@@ -91,7 +105,7 @@ fn osm_to_track_type(tags: &serde_json::Value) -> i32 {
 /// Extract the best maxspeed value from OSM tags in km/h.
 /// Checks `maxspeed`, then falls back to `maxspeed:forward`/`maxspeed:backward`
 /// (taking the higher value since Nimby Rails has no directional speed limits).
-fn parse_maxspeed_tag(tags: &serde_json::Value) -> Option<f64> {
+pub(super) fn parse_maxspeed_tag(tags: &serde_json::Value) -> Option<f64> {
     // Try plain maxspeed first
     if let Some(s) = tags.get("maxspeed").and_then(|v| v.as_str()) {
         let kmh = parse_maxspeed_kmh(s);
@@ -142,78 +156,13 @@ pub fn extract_vanilla_track_kinds(collections_path: &str) -> Result<VanillaTrac
     ))
 }
 
-/// Hardcoded vanilla track kind definitions (keys 1–3). These reference the game's
-/// built-in textures (`workshop_id=0, path="tracks"`) so they render correctly
-/// without needing to read the user's `collections.nrclip`.
-#[must_use]
-pub fn default_track_kinds() -> Vec<(i32, TrackKind)> {
-    let vanilla_tex = || -> ModRelFile {
-        ModRelFile { workshop_id: 0, path: "tracks".to_string(), name: String::new() }
-    };
-    let empty_file = || -> ModRelFile {
-        ModRelFile { workshop_id: 0, path: String::new(), name: String::new() }
-    };
-    let textures = || -> Vec<TrackTexture> {
-        (0..6).map(|sc| TrackTexture {
-            speed_class: sc,
-            files: if sc <= 3 {
-                [vanilla_tex(), vanilla_tex(), vanilla_tex(), vanilla_tex()]
-            } else {
-                [empty_file(), vanilla_tex(), empty_file(), empty_file()]
-            },
-        }).collect()
-    };
-
-    let make_kind = |key: i32, display: &str, internal: &str, max_speeds: [f64; 3]| -> (i32, TrackKind) {
-        (key, TrackKind {
-            display_name: display.to_string(),
-            speed_class_flag: 1,
-            speed_class: key,
-            internal_name: internal.to_string(),
-            secondary_name: format!("{internal}_name"),
-            horizons: [
-                TrackKindHorizon {
-                    speed_class: 0, gauge: 97.222_222_222_222_21, height: 5.21,
-                    max_speed: max_speeds[0], width_a: 10.0, width_b: 25.0,
-                    spacing: 15.0, offset_a: 2.5, offset_b: 2.0,
-                    visual_distance: 125_000, flags: [0, 0, 0, 1, 0],
-                    textures: textures(),
-                },
-                TrackKindHorizon {
-                    speed_class: 0, gauge: 97.222_222_222_222_21, height: 5.21,
-                    max_speed: max_speeds[1], width_a: 10.0, width_b: 25.0,
-                    spacing: 25.0, offset_a: 2.5, offset_b: 2.0,
-                    visual_distance: 125_000, flags: [1, 1, 1, 1, 0],
-                    textures: textures(),
-                },
-                TrackKindHorizon {
-                    speed_class: 0, gauge: 97.222_222_222_222_21, height: 5.21,
-                    max_speed: max_speeds[2], width_a: 10.0, width_b: 25.0,
-                    spacing: 15.0, offset_a: 2.5, offset_b: 2.0,
-                    visual_distance: 125_000, flags: [0, 0, 0, 0, 0],
-                    textures: textures(),
-                },
-            ],
-        })
-    };
-
-    vec![
-        make_kind(1, "waw_track_hs_1", "High speed", [3300.0, 500.0, 4000.0]),
-        make_kind(2, "waw_track_tram_1", "Tram", [500.0, 200.0, 700.0]),
-        make_kind(3, "waw_track_med_1", "Medium", [1600.0, 500.0, 2200.0]),
-    ]
-}
-
-/// Shared import pipeline: parse → clip → merge → simplify → subdivide → build nodes.
-fn run_pipeline(
+/// Shared import pipeline front half: parse → clip → merge → simplify → subdivide.
+fn prepare_routes(
     json: &str,
     railway_types: &[String],
     clip_to_bbox: Option<(f64, f64, f64, f64)>,
-    apply_speed_limits: bool,
-    tangent_mode: bool,
-    type_speed_overrides: &HashMap<String, u32>,
     on_progress: &dyn Fn(&str),
-) -> Result<PipelineResult> {
+) -> Result<PreparedRoutes> {
     on_progress("Parsing OSM data...");
     let mut osm = parse_osm_data(json, railway_types)?;
     if let Some(bbox) = clip_to_bbox {
@@ -225,9 +174,7 @@ fn run_pipeline(
     on_progress("Simplifying tracks...");
     let simplified = simplify_routes(&route_data, &osm.node_layer);
     let simplified = subdivide_long_segments(simplified, &route_data.route_coords);
-    on_progress("Building track nodes...");
-    let track_nodes = build_track_nodes(&simplified, &route_data, &osm, apply_speed_limits, tangent_mode, type_speed_overrides);
-    Ok((track_nodes, simplified, route_data, osm))
+    Ok((simplified, route_data, osm))
 }
 
 /// Run the import pipeline up to track node generation and return the count.
@@ -239,12 +186,19 @@ pub fn count_track_nodes(
     tangent_mode: bool,
 ) -> Result<usize> {
     let empty = HashMap::new();
-    let (track_nodes, _, _, _) = run_pipeline(json, railway_types, clip_to_bbox, false, tangent_mode, &empty, &|_| {})?;
-    Ok(track_nodes.len())
+    let (simplified, route_data, osm) = prepare_routes(json, railway_types, clip_to_bbox, &|_| {})?;
+    Ok(build_track_nodes(&simplified, &route_data, &osm, false, tangent_mode, &empty).len())
 }
 
-/// Import `OpenRailwayMap` Overpass JSON into a Nimby Rails .nrclip file.
-/// Returns (`file_bytes`, `track_node_count`).
+/// A finished import: the `.nrclip` bytes, its track node count and the report.
+pub struct ImportOutput {
+    pub bytes: Vec<u8>,
+    pub node_count: usize,
+    pub report: ImportReport,
+}
+
+/// Import `OpenRailwayMap` Overpass JSON into a Nimby Rails .nrclip file, with
+/// track kinds, stations and signals as chosen in `extras`.
 pub fn import_orm(
     json: &str,
     name: &str,
@@ -253,13 +207,16 @@ pub fn import_orm(
     clip_to_bbox: Option<(f64, f64, f64, f64)>,
     tangent_mode: bool,
     type_speed_overrides: &HashMap<String, u32>,
-    track_kinds: Vec<(i32, TrackKind)>,
-    mod_metas: Vec<ModMeta>,
+    extras: &ImportExtras,
     on_progress: &dyn Fn(&str),
-) -> Result<(Vec<u8>, usize)> {
-    let (mut track_nodes, simplified, route_data, _) =
-        run_pipeline(json, railway_types, clip_to_bbox, apply_speed_limits, tangent_mode, type_speed_overrides, on_progress)?;
+) -> Result<ImportOutput> {
+    let (mut simplified, route_data, osm) = prepare_routes(json, railway_types, clip_to_bbox, on_progress)?;
+    let mut planner = Planner::new(json, railway_types, &route_data, &simplified, extras)?;
+    on_progress("Finding platforms...");
+    planner.plan_cuts(&mut simplified);
 
+    on_progress("Building track nodes...");
+    let mut track_nodes = build_track_nodes(&simplified, &route_data, &osm, apply_speed_limits, tangent_mode, type_speed_overrides);
     let node_count = track_nodes.len();
     if node_count > MAX_TRACK_NODES {
         return Err(CoreError::Import(format!(
@@ -283,9 +240,12 @@ pub fn import_orm(
         }
     }
 
+    on_progress("Placing stations and signals...");
+    let (parts, report) = planner.finish(&mut track_nodes)?;
+
     on_progress("Serializing blueprint...");
-    let bytes = serialize_to_nrclip(track_nodes, name, track_kinds, mod_metas)?;
-    Ok((bytes, node_count))
+    let bytes = serialize_to_nrclip(track_nodes, name, parts)?;
+    Ok(ImportOutput { bytes, node_count, report })
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -319,6 +279,8 @@ fn parse_osm_data(json: &str, railway_types: &[String]) -> Result<OsmData> {
                 osm.nodes.insert(id, (lat, lon));
             }
             Some("way") => {
+                // Platforms and other non-track ways arrive with the station data.
+                if !features::is_track_way(&e["tags"]) { continue; }
                 if !railway_types.is_empty() {
                     let rt = e.get("tags")
                         .and_then(|t| t.get("railway"))

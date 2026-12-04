@@ -1,0 +1,332 @@
+//! Group platform stretches into stations, name them, and write the game's
+//! station objects: platform tracks carry the station id, the station lists
+//! its platform tracks, and each platform track gets the built-in concrete
+//! floor the game adds to platforms.
+
+use std::collections::HashMap;
+
+use crate::types::{Building, StationGroup, Track};
+
+use super::catalog::Category;
+use super::features::{ElementRef, Features, Names};
+use super::geometry::dist;
+use super::network::Network;
+use super::platforms::{Source, Stretch};
+use super::settings::{StationImportSettings, StationReport};
+
+/// Game object ids carry their type in the top bits (from saved blueprints).
+pub(super) const STATION_ID_BASE: i64 = 2 << 48;
+pub(super) const BUILDING_ID_BASE: i64 = 3 << 48;
+/// Station fields copied from stations the game saves.
+const WALK_FACTOR: f32 = 0.347_826_1;
+const TRANSFER_OVERFLOW_INTO_HALL: u32 = 25_000;
+const LABEL_MODE_AUTO: i32 = -1;
+/// Concrete floor appearance, as the game creates it.
+const FLOOR_WIDTH: f32 = 10.0;
+const FLOOR_COLOR: u32 = 4_291_611_852;
+const FLOOR_DECAL_COLOR: u32 = 0xFFFF_FFFF;
+/// Knots within this distance (m) of a stretch end belong to it.
+const KNOT_EPS: f64 = 0.5;
+const SECONDS_PER_DAY: u64 = 86_400;
+
+/// One station to write: its stretches and name tags.
+struct StationPlan {
+    stretches: Vec<usize>,
+    names: Option<Names>,
+    category: Category,
+}
+
+/// Output of the station step.
+pub(super) struct StationOutput {
+    pub groups: Vec<StationGroup>,
+    pub buildings: Vec<Building>,
+    pub reports: Vec<StationReport>,
+}
+
+/// Inputs shared by the station writer.
+pub(super) struct TrackIndex<'a> {
+    pub net: &'a Network,
+    /// Index of each route's first track node in the track list.
+    pub offsets: &'a [usize],
+}
+
+pub(super) fn build_stations(
+    stretches: &[Stretch],
+    idx: &TrackIndex<'_>,
+    tracks: &mut [Track],
+    f: &Features,
+    s: &StationImportSettings,
+    floor_kind: i32,
+) -> StationOutput {
+    let plans = group(stretches, idx.net, f, s);
+    let mut out = StationOutput { groups: Vec::new(), buildings: Vec::new(), reports: Vec::new() };
+    for (pi, plan) in plans.iter().enumerate() {
+        let id = STATION_ID_BASE + pi as i64 + 1;
+        let mut track_ids = Vec::new();
+        let mut points = Vec::new();
+        for &si in &plan.stretches {
+            let knots = stretch_knots(&stretches[si], idx);
+            for &ti in &knots {
+                tracks[ti].station_group_id = id;
+                track_ids.push(tracks[ti].node_id);
+                points.push((tracks[ti].x, tracks[ti].y));
+            }
+            add_floors(&knots, tracks, floor_kind, &mut out.buildings);
+        }
+        let name = plan.names.as_ref().map(|n| format_name(n, &s.station_name_format));
+        out.reports.push(report(plan, stretches, name.clone().unwrap_or_default()));
+        out.groups.push(station_group(id, name, track_ids, super::features::centroid(&points)));
+    }
+    out
+}
+
+fn report(plan: &StationPlan, stretches: &[Stretch], name: String) -> StationReport {
+    let members: Vec<&Stretch> = plan.stretches.iter().map(|&i| &stretches[i]).collect();
+    let mut methods: Vec<u8> = members.iter().map(|s| s.method as u8).collect();
+    methods.sort_unstable();
+    methods.dedup();
+    StationReport {
+        name,
+        category: plan.category.label().to_string(),
+        platforms: members.len(),
+        methods,
+        default_length: members.iter().any(|s| s.default_length),
+        lengths_m: members.iter().map(|s| ((s.end - s.start) * 10.0).round() / 10.0).collect(),
+    }
+}
+
+fn station_group(id: i64, name: Option<String>, track_ids: Vec<i64>, position: (f64, f64)) -> StationGroup {
+    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / SECONDS_PER_DAY);
+    StationGroup {
+        id,
+        created_on: Some(i32::try_from(days).unwrap_or(0)),
+        use_automatic_point: Some(1),
+        position: Some(position),
+        use_automatic_name: u8::from(name.is_none()),
+        name: name.unwrap_or_default(),
+        geo_name_pick: Some(0),
+        tags: Some(Vec::new()),
+        track_ids,
+        building_ids: Some(Vec::new()),
+        extra_ids: Some(Vec::new()),
+        size_factor: Some(1.0),
+        walk_factor: Some(WALK_FACTOR),
+        max_platform_pax: Some(0),
+        transfer_overflow_into_hall: Some(TRANSFER_OVERFLOW_INTO_HALL),
+        label_mode: Some(LABEL_MODE_AUTO),
+        scripts: Some(0),
+    }
+}
+
+/// Track list indices of the knots inside a stretch, in chain order.
+fn stretch_knots(st: &Stretch, idx: &TrackIndex<'_>) -> Vec<usize> {
+    let base = idx.offsets[st.route];
+    idx.net.routes[st.route].knot_d.iter().enumerate()
+        .filter(|(_, d)| **d >= st.start - KNOT_EPS && **d <= st.end + KNOT_EPS)
+        .map(|(k, _)| base + k)
+        .collect()
+}
+
+/// One concrete floor per platform track, covering the half curves around it.
+fn add_floors(knots: &[usize], tracks: &mut [Track], kind: i32, out: &mut Vec<Building>) {
+    let pos: Vec<(f64, f64)> = knots.iter().map(|&i| (tracks[i].x, tracks[i].y)).collect();
+    for (j, &ti) in knots.iter().enumerate() {
+        let from = if j == 0 { pos[0] } else { mid(pos[j - 1], pos[j]) };
+        let to = if j + 1 == pos.len() { pos[j] } else { mid(pos[j], pos[j + 1]) };
+        if dist(from, to) < 1e-6 { continue; }
+        let id = BUILDING_ID_BASE + out.len() as i64 + 1;
+        tracks[ti].building_attached_by.get_or_insert_with(Vec::new).push(id);
+        out.push(floor(id, ti, tracks, from, to, kind));
+    }
+}
+
+fn floor(id: i64, ti: usize, tracks: &[Track], from: (f64, f64), to: (f64, f64), kind: i32) -> Building {
+    let len = dist(from, to);
+    let (dx, dy) = ((to.0 - from.0) / len, (to.1 - from.1) / len);
+    let centre = mid(from, to);
+    let scale = crate::geo::merc_y_to_lat_rad(centre.1).cos();
+    Building {
+        id,
+        kind_idx: kind,
+        kind_decal_idx: Some(0),
+        owner: 0,
+        created_on: 0,
+        layer: tracks[ti].layer,
+        draw_layer: Some(0),
+        blueprint: 1,
+        x: centre.0,
+        y: centre.1,
+        rotation_sin: -dy as f32,
+        rotation_cos: dx as f32,
+        size_x: (len * scale) as f32,
+        size_y: FLOOR_WIDTH,
+        color: FLOOR_COLOR,
+        decal_color: Some(FLOOR_DECAL_COLOR),
+        poi: None,
+        attached_to_track_id: tracks[ti].node_id,
+        start_t: 0.0,
+        end_t: 1.0,
+        bottom_side: -FLOOR_WIDTH / 2.0,
+        top_side: FLOOR_WIDTH / 2.0,
+        attached_curved: 1,
+    }
+}
+
+fn mid(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+}
+
+/// Group key: a `stop_area` or a name, split by category unless merging.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Key {
+    Area(usize),
+    Name(String),
+    Unnamed,
+}
+
+fn group(stretches: &[Stretch], net: &Network, f: &Features, s: &StationImportSettings) -> Vec<StationPlan> {
+    let area_of = stop_area_index(f);
+    let mut buckets: HashMap<(Key, Option<Category>), Vec<usize>> = HashMap::new();
+    for (i, st) in stretches.iter().enumerate() {
+        let element = source_element(st.source, f);
+        let key = match area_of.get(&element) {
+            Some(&a) => Key::Area(a),
+            None => resolve_names(st, net, f, s).and_then(|n| n.name().map(str::to_lowercase)).map_or(Key::Unnamed, Key::Name),
+        };
+        let cat = (!s.merge_categories).then_some(st.category);
+        buckets.entry((key, cat)).or_default().push(i);
+    }
+    let mut keys: Vec<_> = buckets.keys().cloned().collect();
+    keys.sort_by_key(|(k, c)| (format!("{k:?}"), *c));
+    keys.into_iter().flat_map(|key| {
+        let members = &buckets[&key];
+        let clusters = match key.0 {
+            Key::Area(_) => vec![members.clone()],
+            _ => cluster(members, stretches, net, s.station_merge_distance_m),
+        };
+        clusters.into_iter().map(|c| {
+            let names = match key.0 {
+                Key::Area(a) => area_names(a, &c, stretches, net, f, s),
+                _ => c.iter().find_map(|&i| resolve_names(&stretches[i], net, f, s)),
+            };
+            StationPlan { category: stretches[c[0]].category, stretches: c, names }
+        }).collect::<Vec<_>>()
+    }).collect()
+}
+
+fn stop_area_index(f: &Features) -> HashMap<ElementRef, usize> {
+    f.stop_areas.iter().enumerate()
+        .flat_map(|(a, sa)| sa.members.iter().map(move |m| (*m, a)))
+        .collect()
+}
+
+fn source_element(source: Source, f: &Features) -> ElementRef {
+    match source {
+        Source::Platform(i) => f.platforms[i].element,
+        Source::Edge(i) => f.edges[i].element,
+        Source::Stop(i) => f.stops[i].element,
+    }
+}
+
+fn source_names(source: Source, f: &Features) -> Option<&Names> {
+    let names = match source {
+        Source::Platform(i) => &f.platforms[i].names,
+        Source::Stop(i) => &f.stops[i].names,
+        Source::Edge(_) => return None,
+    };
+    names.name().is_some().then_some(names)
+}
+
+fn stretch_mid(st: &Stretch, net: &Network) -> (f64, f64) {
+    net.routes[st.route].geom.point_at((st.start + st.end) / 2.0)
+}
+
+/// Station name tags for a stretch: the nearest named station of its mode
+/// within reach, else the platform's or stop's own name.
+fn resolve_names(st: &Stretch, net: &Network, f: &Features, s: &StationImportSettings) -> Option<Names> {
+    let at = stretch_mid(st, net);
+    let scale = net.routes[st.route].geom.scale;
+    let nearest = f.stations.iter()
+        .filter(|n| n.modes.allows(st.category))
+        .map(|n| (dist(n.pos, at) * scale, n))
+        .filter(|(d, _)| *d <= s.station_merge_distance_m)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, n)| n.names.clone());
+    nearest.or_else(|| source_names(st.source, f).cloned())
+}
+
+fn area_names(area: usize, members: &[usize], stretches: &[Stretch], net: &Network, f: &Features, s: &StationImportSettings) -> Option<Names> {
+    let sa = &f.stop_areas[area];
+    if sa.names.name().is_some() {
+        return Some(sa.names.clone());
+    }
+    members.iter().find_map(|&i| resolve_names(&stretches[i], net, f, s))
+}
+
+/// Single-linkage clusters of stretches whose midpoints lie within `reach`.
+fn cluster(members: &[usize], stretches: &[Stretch], net: &Network, reach: f64) -> Vec<Vec<usize>> {
+    let mids: Vec<((f64, f64), f64)> = members.iter()
+        .map(|&i| (stretch_mid(&stretches[i], net), net.routes[stretches[i].route].geom.scale))
+        .collect();
+    let mut label: Vec<usize> = (0..members.len()).collect();
+    for a in 0..members.len() {
+        for b in a + 1..members.len() {
+            if dist(mids[a].0, mids[b].0) * mids[a].1 > reach { continue; }
+            let (la, lb) = (label[a], label[b]);
+            if la != lb {
+                label.iter_mut().filter(|l| **l == lb).for_each(|l| *l = la);
+            }
+        }
+    }
+    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (j, &l) in label.iter().enumerate() {
+        match groups.iter_mut().find(|(g, _)| *g == l) {
+            Some((_, v)) => v.push(members[j]),
+            None => groups.push((l, vec![members[j]])),
+        }
+    }
+    groups.into_iter().map(|(_, v)| v).collect()
+}
+
+/// Apply the name template. A template key that is missing, or repeats the
+/// plain name (e.g. an English name equal to the name), collapses to `{name}`.
+#[must_use]
+pub(super) fn format_name(names: &Names, template: &str) -> String {
+    let name = names.name().unwrap_or_default().to_string();
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}') else { break };
+        out.push_str(&rest[..open]);
+        let key = &rest[open + 1..open + close];
+        match names.tags.get(key).filter(|v| !v.is_empty()) {
+            Some(v) if key == "name" || *v != name => out.push_str(v),
+            _ => return name,
+        }
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(pairs: &[(&str, &str)]) -> Names {
+        Names { tags: pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect() }
+    }
+
+    #[test]
+    fn name_format_adds_english_only_when_different() {
+        let fmt = "{name} ({name:en})";
+        assert_eq!(
+            format_name(&names(&[("name", "Praha hlavní nádraží"), ("name:en", "Prague Main Train Station")]), fmt),
+            "Praha hlavní nádraží (Prague Main Train Station)",
+        );
+        assert_eq!(format_name(&names(&[("name", "신도림"), ("name:en", "Sindorim")]), fmt), "신도림 (Sindorim)");
+        assert_eq!(format_name(&names(&[("name", "Hauptwache")]), fmt), "Hauptwache");
+        assert_eq!(format_name(&names(&[("name", "Hauptwache"), ("name:en", "Hauptwache")]), fmt), "Hauptwache");
+    }
+}

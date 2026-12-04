@@ -62,6 +62,8 @@ pub fn Map(
     apply_speed_limits: ReadSignal<bool>,
     clip_to_selection: ReadSignal<bool>,
     tangent_mode: ReadSignal<bool>,
+    create_stations: ReadSignal<bool>,
+    place_signals: ReadSignal<bool>,
     set_drawer_open: WriteSignal<bool>,
 ) -> impl IntoView {
     let map_ref = create_node_ref::<html::Div>();
@@ -258,9 +260,7 @@ pub fn Map(
                 }
                 set_status.set("Fetching tracks...".into());
                 let timeout = crate::components::app_settings::load_settings().await.overpass_timeout;
-                let query = format!(
-                    "[out:json][timeout:{timeout}];(way[\"railway\"]({s},{w},{n},{e}););(._;>;);out body;"
-                );
+                let query = overpass_query(timeout, (s, w, n, e));
                 match crate::tauri::fetch_overpass(&query).await {
                     Ok(json) => {
                         // Discard stale response if a newer fetch was started
@@ -358,6 +358,11 @@ pub fn Map(
     let (show_tile_download, set_show_tile_download) = create_signal(false);
     let (show_name_prompt, set_show_name_prompt) = create_signal(false);
     let (success_message, set_success_message) = create_signal::<Option<String>>(None);
+    let (import_report, set_import_report) = create_signal::<Option<ImportReport>>(None);
+    let close_success = move || {
+        set_success_message.set(None);
+        set_import_report.set(None);
+    };
 
     let on_import_click = move |_| {
         set_show_name_prompt.set(true);
@@ -371,8 +376,14 @@ pub fn Map(
         let speed = apply_speed_limits.get_untracked();
         let clip = clip_to_selection.get_untracked();
         let tangent = tangent_mode.get_untracked();
+        let extras = ImportExtras {
+            create_stations: create_stations.get_untracked(),
+            place_signals: place_signals.get_untracked(),
+            ..ImportExtras::default()
+        };
+        let output = ImportOutputSignals { status: set_status, success: set_success_message, report: set_import_report };
         spawn_local(async move {
-            do_import(s, w, n, e, &name, cached.as_deref(), &types, speed, clip, tangent, set_status, set_success_message).await;
+            do_import(s, w, n, e, &name, cached.as_deref(), &types, speed, clip, tangent, extras, output).await;
         });
     });
 
@@ -413,11 +424,12 @@ pub fn Map(
                 />
             </Show>
             <Show when=move || success_message.get().is_some()>
-                <div id="success-modal" on:click=move |_| set_success_message.set(None)>
+                <div id="success-modal" on:click=move |_| close_success()>
                     <div class="success-content" on:click=move |ev| ev.stop_propagation()>
                         <h2>"Blueprint Saved"</h2>
                         <p>{move || success_message.get().unwrap_or_default()}</p>
-                        <button class="primary" on:click=move |_| set_success_message.set(None)>"OK"</button>
+                        {move || import_report.get().map(|report| view! { <super::ImportResult report=report /> })}
+                        <button class="primary" on:click=move |_| close_success()>"OK"</button>
                     </div>
                 </div>
             </Show>
@@ -425,16 +437,23 @@ pub fn Map(
     }
 }
 
-async fn do_import(s: f64, w: f64, n: f64, e: f64, name: &str, cached_json: Option<&str>, railway_types: &[String], apply_speed_limits: bool, clip: bool, tangent_mode: bool, set_status: WriteSignal<String>, set_success: WriteSignal<Option<String>>) {
+/// Where an import reports its progress and result.
+#[derive(Clone, Copy)]
+struct ImportOutputSignals {
+    status: WriteSignal<String>,
+    success: WriteSignal<Option<String>>,
+    report: WriteSignal<Option<ImportReport>>,
+}
+
+async fn do_import(s: f64, w: f64, n: f64, e: f64, name: &str, cached_json: Option<&str>, railway_types: &[String], apply_speed_limits: bool, clip: bool, tangent_mode: bool, mut extras: ImportExtras, output: ImportOutputSignals) {
+    let ImportOutputSignals { status: set_status, success: set_success, report: set_report } = output;
     // Step 1: Use cached JSON or fetch (preview should always have cached it)
     let json = if let Some(cached) = cached_json {
         cached.to_string()
     } else {
         set_status.set("Fetching railway data...".into());
         let timeout = crate::components::app_settings::load_settings().await.overpass_timeout;
-        let query = format!(
-            "[out:json][timeout:{timeout}];(way[\"railway\"]({s},{w},{n},{e}););(._;>;);out body;"
-        );
+        let query = overpass_query(timeout, (s, w, n, e));
         match crate::tauri::fetch_overpass(&query).await {
             Ok(j) => j,
             Err(err) => {
@@ -448,8 +467,9 @@ async fn do_import(s: f64, w: f64, n: f64, e: f64, name: &str, cached_json: Opti
     set_status.set("Processing tracks...".into());
     let unlisten = listen_for_progress(set_status).await;
     let clip_bbox = if clip { Some((s, w, n, e)) } else { None };
-    let type_speed_overrides = crate::components::app_settings::load_settings().await.type_speed_overrides;
-    let (data, node_count) = match crate::tauri::import_orm(&json, name, railway_types, apply_speed_limits, clip_bbox, tangent_mode, &type_speed_overrides).await {
+    let settings = crate::components::app_settings::load_settings().await;
+    extras.settings = settings.station_import;
+    let (data, node_count, report) = match crate::tauri::import_orm(&json, name, railway_types, apply_speed_limits, clip_bbox, tangent_mode, &settings.type_speed_overrides, &extras).await {
         Ok(d) => { unlisten(); d }
         Err(err) => {
             unlisten();
@@ -465,6 +485,7 @@ async fn do_import(s: f64, w: f64, n: f64, e: f64, name: &str, cached_json: Opti
         Ok(path) => {
             set_status.set("Ready".into());
             set_success.set(Some(format!("{path}\n{node_count} / 50,000 nodes")));
+            set_report.set(Some(report));
         }
         Err(err) => {
             set_status.set(format!("Save failed: {err}"));
@@ -473,6 +494,7 @@ async fn do_import(s: f64, w: f64, n: f64, e: f64, name: &str, cached_json: Opti
 }
 
 use turnout_core::geojson::{osm_json_to_geojson, analyze_overpass_json, parse_orm_link};
+use turnout_core::import::{overpass_query, ImportExtras, ImportReport};
 
 /// Listen for `import-progress` events from the backend and update the status bar.
 /// Returns a closure that removes the listener when called.

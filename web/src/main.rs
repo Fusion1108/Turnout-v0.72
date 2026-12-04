@@ -85,6 +85,12 @@ fn App() -> impl IntoView {
     let (tangent_mode, set_tangent_mode) = create_signal(
         utils::load_bool("tangent_mode", false)
     );
+    let (create_stations, set_create_stations) = create_signal(
+        utils::load_bool("create_stations", true)
+    );
+    let (place_signals, set_place_signals) = create_signal(
+        utils::load_bool("place_signals", true)
+    );
     // Persist on change
     create_effect(move |_| {
         utils::save_bool("apply_speed_limits", apply_speed_limits.get());
@@ -94,6 +100,12 @@ fn App() -> impl IntoView {
     });
     create_effect(move |_| {
         utils::save_bool("tangent_mode", tangent_mode.get());
+    });
+    create_effect(move |_| {
+        utils::save_bool("create_stations", create_stations.get());
+    });
+    create_effect(move |_| {
+        utils::save_bool("place_signals", place_signals.get());
     });
     create_effect(move |_| {
         let types = enabled_types.get();
@@ -141,6 +153,8 @@ fn App() -> impl IntoView {
                         apply_speed_limits=apply_speed_limits
                         clip_to_selection=clip_to_selection
                         tangent_mode=tangent_mode
+                        create_stations=create_stations
+                        place_signals=place_signals
                         set_drawer_open=set_drawer_open
                     />
                     <components::Search />
@@ -161,6 +175,10 @@ fn App() -> impl IntoView {
                                 set_clip_to_selection=set_clip_to_selection
                                 tangent_mode=tangent_mode
                                 set_tangent_mode=set_tangent_mode
+                                create_stations=create_stations
+                                set_create_stations=set_create_stations
+                                place_signals=place_signals
+                                set_place_signals=set_place_signals
                             />
                         </aside>
                     </Show>

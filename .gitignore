@@ -7,3 +7,5 @@ target/
 !src-tauri/icons/*.png
 dist/
 scratch/
+!core/assets/*.nrclip
+!core/tests/fixtures/*.nrclip

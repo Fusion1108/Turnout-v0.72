@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use tauri::Emitter;
+use turnout_core::import::{ImportExtras, ImportReport};
 
 use crate::error::CommandResult;
 
@@ -14,18 +15,17 @@ pub fn import_orm(
     clip_bbox: Option<(f64, f64, f64, f64)>,
     tangent_mode: bool,
     type_speed_overrides: HashMap<String, u32>,
-) -> CommandResult<(Vec<u8>, usize)> {
-    let track_kinds = turnout_core::import::default_track_kinds();
-    let mod_metas = Vec::new();
-
+    extras: ImportExtras,
+) -> CommandResult<(Vec<u8>, usize, ImportReport)> {
     let on_progress = |stage: &str| {
         let _ = app.emit("import-progress", stage);
     };
 
-    Ok(turnout_core::import::import_orm(
+    let out = turnout_core::import::import_orm(
         &json, &name, &railway_types, apply_speed_limits, clip_bbox, tangent_mode,
-        &type_speed_overrides, track_kinds, mod_metas, &on_progress,
-    )?)
+        &type_speed_overrides, &extras, &on_progress,
+    )?;
+    Ok((out.bytes, out.node_count, out.report))
 }
 
 #[tauri::command]

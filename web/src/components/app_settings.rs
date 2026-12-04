@@ -1,6 +1,7 @@
 use leptos::{wasm_bindgen, component, view, IntoView, create_signal, create_effect, SignalGet, SignalSet, SignalUpdate, spawn_local, store_value, web_sys, CollectView};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
+use turnout_core::import::StationImportSettings;
 
 /// Mirror of the backend `NetworkSettings` — features that automatically contact
 /// external servers. Nested under `network` on the wire (not flattened, so
@@ -45,6 +46,8 @@ pub struct Settings {
     pub orm_controls: String,
     #[serde(default)]
     pub network: NetworkSettings,
+    #[serde(default)]
+    pub station_import: StationImportSettings,
 }
 
 fn default_overpass_timeout() -> u32 { 60 }
@@ -70,6 +73,7 @@ impl Default for Settings {
             tutorial_completed: false,
             orm_controls: default_orm_controls(),
             network: NetworkSettings::default(),
+            station_import: StationImportSettings::default(),
         }
     }
 }
@@ -186,6 +190,7 @@ pub fn AppSettings() -> impl IntoView {
     let (gpu_adapter, set_gpu_adapter) = create_signal::<Option<String>>(None);
     let (crash_reports, set_crash_reports) = create_signal(true);
     let (orm_controls, set_orm_controls) = create_signal(default_orm_controls());
+    let (station_import, set_station_import) = create_signal(StationImportSettings::default());
     let (gpus, set_gpus) = create_signal::<Vec<GpuInfo>>(Vec::new());
     let (apple_refresh_status, set_apple_refresh_status) = create_signal(String::new());
     let (status, set_status) = create_signal(String::new());
@@ -210,6 +215,7 @@ pub fn AppSettings() -> impl IntoView {
             set_gpu_adapter.set(settings.gpu_adapter);
             set_crash_reports.set(settings.network.crash_reporting);
             set_orm_controls.set(settings.orm_controls);
+            set_station_import.set(settings.station_import);
             if let Ok(js) = crate::tauri::list_gpu_adapters().await
                 && let Ok(list) = serde_wasm_bindgen::from_value::<Vec<GpuInfo>>(js)
             {
@@ -242,6 +248,7 @@ pub fn AppSettings() -> impl IntoView {
         let gpu = gpu_adapter.get();
         let crash = crash_reports.get();
         let controls = orm_controls.get();
+        let stations = station_import.get();
         if !loaded.get() { return; }
 
         if let Some(handle) = save_timer.get_value() {
@@ -267,6 +274,7 @@ pub fn AppSettings() -> impl IntoView {
                     apple_auto_refresh: auto,
                     crash_reporting: crash,
                 },
+                station_import: stations,
             };
             spawn_local(async move {
                 if let Err(e) = save_settings(&settings).await {
@@ -538,6 +546,8 @@ pub fn AppSettings() -> impl IntoView {
                     }
                 }).collect_view()}
             </fieldset>
+
+            <super::StationImportOptions settings=station_import set_settings=set_station_import />
 
             <fieldset>
                 <legend>"Apple Maps"</legend>

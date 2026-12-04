@@ -8,6 +8,10 @@ pub fn Settings(
     set_clip_to_selection: WriteSignal<bool>,
     tangent_mode: ReadSignal<bool>,
     set_tangent_mode: WriteSignal<bool>,
+    create_stations: ReadSignal<bool>,
+    set_create_stations: WriteSignal<bool>,
+    place_signals: ReadSignal<bool>,
+    set_place_signals: WriteSignal<bool>,
 ) -> impl IntoView {
     view! {
         <aside id="settings-panel">
@@ -26,6 +30,18 @@ pub fn Settings(
                 >
                     <i class=move || if clip_to_selection.get() { "fa-solid fa-square-check" } else { "fa-regular fa-square" }></i>
                     <span class="label">"Clip to selection"</span>
+                </li>
+                <li on:click=move |_| set_create_stations.update(|v| *v = !*v)
+                    title="Create stations and platforms from OpenStreetMap platforms and stops"
+                >
+                    <i class=move || if create_stations.get() { "fa-solid fa-square-check" } else { "fa-regular fa-square" }></i>
+                    <span class="label">"역/승강장 생성"</span>
+                </li>
+                <li on:click=move |_| set_place_signals.update(|v| *v = !*v)
+                    title="Place the game's path signals after platforms, before switches and at intervals"
+                >
+                    <i class=move || if place_signals.get() { "fa-solid fa-square-check" } else { "fa-regular fa-square" }></i>
+                    <span class="label">"신호 자동 배치"</span>
                 </li>
             </ul>
             <nav class="mode-switch"

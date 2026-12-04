@@ -194,6 +194,21 @@ body {
     }
 }
 
+// Import result list inside the success modal (stations, slowed crossings, signals, mods).
+#import-result {
+    text-align: left;
+    max-height: 50vh;
+    overflow-y: auto;
+    margin-bottom: var(--spacing-md);
+
+    h3 { font-size: var(--font-size-base); margin: var(--spacing-md) 0 var(--spacing-xs); }
+    ul { margin: 0; padding-left: var(--spacing-lg); font-size: var(--font-size-sm); }
+    li { margin-bottom: var(--spacing-xs); }
+    li.flagged { color: var(--color-warning); }
+    li.flagged::marker { content: "⚠ "; }
+    small { color: var(--color-text-muted); }
+}
+
 #modal-overlay {
     @include modal-overlay;
 }
@@ -1065,6 +1080,24 @@ button {
         color: var(--color-danger);
         font-size: var(--font-size-sm);
         margin: 0;
+    }
+
+    #station-import-options {
+        h4 { margin: var(--spacing-md) 0 var(--spacing-xs); font-size: var(--font-size-sm); }
+
+        .station-option-row {
+            display: flex;
+            align-items: center;
+            gap: var(--spacing-sm);
+            margin-bottom: var(--spacing-xs);
+
+            span:first-child { flex: 1; }
+            input[type="number"] { width: 6rem; }
+            select { min-width: 7rem; }
+            input[type="text"] { flex: 1; }
+        }
+
+        .station-option-flag { margin-top: var(--spacing-xs); }
     }
 }
 

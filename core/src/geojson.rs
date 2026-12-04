@@ -53,7 +53,8 @@ pub fn osm_json_to_geojson(
                 .collect();
 
             let tags = &e["tags"];
-            let railway = tags["railway"].as_str().unwrap_or("rail");
+            // Platform outlines fetched for station import carry no railway tag.
+            let Some(railway) = tags["railway"].as_str() else { continue };
             if !enabled_types.iter().any(|t| t == railway) { continue; }
             let mut props = vec![format!(r#""railway":"{railway}""#)];
             for key in GEOJSON_TAG_KEYS {
@@ -98,8 +99,8 @@ pub fn analyze_overpass_json(json: &str, enabled_types: &[String]) -> PreviewSta
 
     for e in elements {
         if e["type"].as_str() != Some("way") { continue; }
-        way_count += 1;
         if let Some(rt) = e["tags"]["railway"].as_str() {
+            way_count += 1;
             types.insert(rt.to_string());
             if enabled_types.iter().any(|t| t == rt)
                 && let Some(nodes) = e["nodes"].as_array() {

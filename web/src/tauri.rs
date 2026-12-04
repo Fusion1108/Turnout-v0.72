@@ -5,6 +5,8 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
+use turnout_core::import::{ImportExtras, ImportReport};
+
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_name = __turnout_report_error)]
@@ -123,7 +125,8 @@ pub async fn import_orm(
     json: &str, name: &str, railway_types: &[String],
     apply_speed_limits: bool, clip_bbox: Option<(f64, f64, f64, f64)>,
     tangent_mode: bool, type_speed_overrides: &std::collections::HashMap<String, u32>,
-) -> Result<(Vec<u8>, usize), String> {
+    extras: &ImportExtras,
+) -> Result<(Vec<u8>, usize, ImportReport), String> {
     let args = js_sys::Object::new();
     set(&args, "json", json);
     set(&args, "name", name);
@@ -136,11 +139,13 @@ pub async fn import_orm(
         set(&overrides_obj, k, f64::from(*v));
     }
     set(&args, "typeSpeedOverrides", overrides_obj);
+    set(&args, "extras", serde_wasm_bindgen::to_value(extras).map_err(|e| e.to_string())?);
     let result = invoke_obj("import_orm", args).await?;
     let tuple = js_sys::Array::from(&result);
     let bytes = js_sys::Uint8Array::new(&tuple.get(0)).to_vec();
     let node_count = tuple.get(1).as_f64().unwrap_or(0.0) as usize;
-    Ok((bytes, node_count))
+    let report = from_js(tuple.get(2)).unwrap_or_default();
+    Ok((bytes, node_count, report))
 }
 
 pub async fn count_track_nodes(

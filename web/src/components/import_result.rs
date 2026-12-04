@@ -1,0 +1,78 @@
+//! The result list shown after an import: stations and how their platforms
+//! were found, slowed crossing sections, signals and the mods the blueprint needs.
+
+use leptos::{component, view, IntoView, CollectView};
+use turnout_core::import::{DowngradeReport, ImportReport, StationReport};
+
+/// Labels of the platform methods 1–4, in order.
+const METHOD_LABELS: [&str; 4] = ["승강장 윤곽", "선로 번호(ref)", "승강장 가장자리", "정차 위치 + 길이"];
+/// The method that guesses the length; such stations are flagged for checking.
+const GUESSED_METHOD: u8 = 4;
+
+fn method_label(m: u8) -> String {
+    let label = METHOD_LABELS.get(usize::from(m).saturating_sub(1)).copied().unwrap_or("?");
+    format!("{m}. {label}")
+}
+
+fn lengths(report: &StationReport) -> String {
+    report.lengths_m.iter().map(|l| format!("{l:.0}")).collect::<Vec<_>>().join(" / ")
+}
+
+fn station_item(report: &StationReport) -> impl IntoView {
+    let flagged = report.methods.contains(&GUESSED_METHOD);
+    let methods = report.methods.iter().map(|&m| method_label(m)).collect::<Vec<_>>().join(", ");
+    let note = if report.default_length { " · 기본 길이 사용" } else { "" };
+    view! {
+        <li class:flagged=flagged>
+            <strong>{report.name.clone()}</strong>
+            {format!(" ({}) · 승강장 {}개 · {} m", report.category, report.platforms, lengths(report))}
+            <br/>
+            <small>{format!("방법: {methods}{note}")}</small>
+        </li>
+    }
+}
+
+fn downgrade_item(d: &DowngradeReport) -> impl IntoView {
+    view! {
+        <li>{format!("{:.5}, {:.5} · {:.0} m · {} → {} km/h", d.lat, d.lon, d.length_m, d.from_kmh, d.to_kmh)}</li>
+    }
+}
+
+#[component]
+pub fn ImportResult(report: ImportReport) -> impl IntoView {
+    let ImportReport { stations, downgrades, signal_count, signal_kind, required_mods, track_kinds } = report;
+    let flagged = stations.iter().filter(|s| s.methods.contains(&GUESSED_METHOD)).count();
+    view! {
+        <section id="import-result">
+            {(!stations.is_empty()).then(|| view! {
+                <h3>{format!("역 {}개", stations.len())}</h3>
+                {(flagged > 0).then(|| view! {
+                    <p class="hint">{format!("⚠ 표시된 {flagged}개 역은 OSM에 승강장이 없어 정차 위치와 길이로 만들었습니다. 게임에서 확인하세요.")}</p>
+                })}
+                <ul class="station-list">{stations.iter().map(station_item).collect_view()}</ul>
+            })}
+            {(!downgrades.is_empty()).then(|| view! {
+                <h3>{format!("평면 교차로 감속 구간 {}곳", downgrades.len())}</h3>
+                <ul>{downgrades.iter().map(downgrade_item).collect_view()}</ul>
+            })}
+            {(signal_count > 0).then(|| view! {
+                <h3>"신호"</h3>
+                <p>{format!("{signal_kind} × {signal_count}")}</p>
+            })}
+            {(!track_kinds.is_empty()).then(|| view! {
+                <h3>"트랙 종류"</h3>
+                <ul>{track_kinds.into_iter().map(|k| view! { <li>{k}</li> }).collect_view()}</ul>
+            })}
+            <h3>"필요한 모드"</h3>
+            {if required_mods.is_empty() {
+                view! { <p>"없음 (게임 기본 트랙)"</p> }.into_view()
+            } else {
+                view! {
+                    <ul>{required_mods.into_iter().map(|m| view! {
+                        <li>{format!("{} (Steam 창작마당 {})", m.name, m.workshop_id)}</li>
+                    }).collect_view()}</ul>
+                }.into_view()
+            }}
+        </section>
+    }
+}

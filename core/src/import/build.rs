@@ -8,7 +8,7 @@ use crate::error::Result;
 
 use crate::geo::{inverse_geodesic, merc_y_to_lat_rad};
 use crate::nrc1::NrclipFile;
-use crate::types::{Clip, Collection, ModMeta, Track, TrackKind};
+use crate::types::{Building, BuildingKind, Clip, Collection, ModMeta, Signal, StationGroup, Track, TrackKind};
 
 use super::{OsmData, RouteData, RouteNodeInfo, BRANCH_OFFSET, EARTH_RADIUS, MODEL_VERSION, TRACK_TYPE_MEDIUM};
 
@@ -180,26 +180,38 @@ pub(super) fn attach_branches(
     }
 }
 
+/// Everything besides the tracks that goes into the blueprint's clip.
+#[derive(Default)]
+pub(super) struct ClipParts {
+    pub track_kinds: Vec<(i32, TrackKind)>,
+    pub mod_metas: Vec<ModMeta>,
+    pub signals: Vec<Signal>,
+    pub station_groups: Vec<StationGroup>,
+    pub buildings: Vec<Building>,
+    pub building_kinds: Vec<(i32, BuildingKind)>,
+}
+
 pub(super) fn serialize_to_nrclip(
     mut track_nodes: Vec<Track>,
     name: &str,
-    track_kinds: Vec<(i32, TrackKind)>,
-    mod_metas: Vec<ModMeta>,
+    mut parts: ClipParts,
 ) -> Result<Vec<u8>> {
     let cx = track_nodes.iter().map(|t| t.x).sum::<f64>() / track_nodes.len() as f64;
     let cy = track_nodes.iter().map(|t| t.y).sum::<f64>() / track_nodes.len() as f64;
     let center_lat = merc_y_to_lat_rad(cy);
     let center_lon = cx / EARTH_RADIUS;
+    // Compute inverse geodesic: the (dx, dy) ground-meter offset that the
+    // game's spherical destination formula (RVA 0xB9300) will reconstruct
+    // back to this point's exact lat/lon.
+    let to_local = |x: f64, y: f64| {
+        inverse_geodesic(center_lat, center_lon, merc_y_to_lat_rad(y), x / EARTH_RADIUS)
+    };
     for t in &mut track_nodes {
-        let node_lat = merc_y_to_lat_rad(t.y);
-        let node_lon = t.x / EARTH_RADIUS;
-
-        // Compute inverse geodesic: the (dx, dy) ground-meter offset that the
-        // game's spherical destination formula (RVA 0xB9300) will reconstruct
-        // back to this node's exact lat/lon.
-        let (dx, dy) = inverse_geodesic(center_lat, center_lon, node_lat, node_lon);
-        t.x = dx;
-        t.y = dy;
+        (t.x, t.y) = to_local(t.x, t.y);
+    }
+    // Station positions stay in Web Mercator, as the game saves them.
+    for b in &mut parts.buildings {
+        (b.x, b.y) = to_local(b.x, b.y);
     }
 
     let name_hash = name.bytes().fold(0x0012_3456_7890_u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
@@ -215,8 +227,12 @@ pub(super) fn serialize_to_nrclip(
                 center_x: cx,
                 center_y: cy,
                 tracks: track_nodes,
-                track_kinds,
-                mod_metas,
+                signals: parts.signals,
+                station_groups: parts.station_groups,
+                buildings: parts.buildings,
+                track_kinds: parts.track_kinds,
+                building_kinds: parts.building_kinds,
+                mod_metas: parts.mod_metas,
                 ..Clip::default()
             }],
             ..Collection::default()
