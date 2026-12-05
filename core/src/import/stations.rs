@@ -303,15 +303,29 @@ fn resolve_names(st: &Stretch, net: &Network, f: &Features, s: &StationImportSet
         .filter(|(d, _)| *d <= s.station_merge_distance_m)
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, n)| n.names.clone());
-    nearest.or_else(|| source_names(st.source, f).cloned())
+    let own = source_names(st.source, f);
+    match nearest {
+        Some(names) => Some(fill_names(names, own)),
+        None => own.cloned(),
+    }
+}
+
+/// `names` with the tags it lacks (such as `name:en`) taken from `other`, when
+/// both name the same station.
+fn fill_names(names: Names, other: Option<&Names>) -> Names {
+    let Some(other) = other.filter(|o| same_station_name(Some(&names), Some(o))) else { return names };
+    let mut tags = other.tags.clone();
+    tags.extend(names.tags);
+    Names { tags }
 }
 
 fn area_names(area: usize, members: &[usize], stretches: &[Stretch], net: &Network, f: &Features, s: &StationImportSettings) -> Option<Names> {
     let sa = &f.stop_areas[area];
-    if sa.names.name().is_some() {
-        return Some(sa.names.clone());
+    let resolved = members.iter().find_map(|&i| resolve_names(&stretches[i], net, f, s));
+    if sa.names.name().is_none() {
+        return resolved;
     }
-    members.iter().find_map(|&i| resolve_names(&stretches[i], net, f, s))
+    Some(fill_names(sa.names.clone(), resolved.as_ref()))
 }
 
 /// Single-linkage clusters of stretches whose midpoints lie within `reach`.
@@ -378,5 +392,15 @@ mod tests {
         assert_eq!(format_name(&names(&[("name", "신도림"), ("name:en", "Sindorim")]), fmt), "신도림 (Sindorim)");
         assert_eq!(format_name(&names(&[("name", "Hauptwache")]), fmt), "Hauptwache");
         assert_eq!(format_name(&names(&[("name", "Hauptwache"), ("name:en", "Hauptwache")]), fmt), "Hauptwache");
+    }
+
+    #[test]
+    fn missing_english_name_is_filled_from_the_same_station() {
+        let area = names(&[("name", "Hauptbahnhof")]);
+        let node = names(&[("name", "Hauptbahnhof"), ("name:en", "Central Station")]);
+        let filled = fill_names(area.clone(), Some(&node));
+        assert_eq!(format_name(&filled, "{name} ({name:en})"), "Hauptbahnhof (Central Station)");
+        let other = names(&[("name", "Hauptwache"), ("name:en", "Main Guard")]);
+        assert_eq!(format_name(&fill_names(area, Some(&other)), "{name} ({name:en})"), "Hauptbahnhof");
     }
 }
