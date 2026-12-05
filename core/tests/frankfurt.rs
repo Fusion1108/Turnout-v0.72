@@ -61,8 +61,8 @@ fn run(dir: &Path, area: &Area) -> Imported {
 
 fn print_report(area: &str, r: &ImportReport, clip: &Clip) {
     let mut s = format!("\n===== {area}: {} tracks, {} stations, {} signals =====\n", clip.tracks.len(), r.stations.len(), r.signal_count);
-    for st in &r.stations {
-        let levels = platform_layers(clip, &st.name);
+    for (i, st) in r.stations.iter().enumerate() {
+        let levels = platform_layers(clip, i);
         let _ = writeln!(s, "{:<45} {:<20} platforms {:>2} methods {:?}{} layers {levels:?} lengths {:?}",
             st.name, st.category, st.platforms, st.methods, if st.default_length { " (default length)" } else { "" },
             st.lengths_m.iter().map(|l| l.round()).collect::<Vec<_>>());
@@ -74,9 +74,10 @@ fn print_report(area: &str, r: &ImportReport, clip: &Clip) {
     print!("{s}");
 }
 
-/// OSM layers of the tracks that carry a station's platforms.
-fn platform_layers(clip: &Clip, station: &str) -> Vec<i32> {
-    let Some(group) = clip.station_groups.iter().find(|g| g.name == station) else { return Vec::new() };
+/// OSM layers of the tracks that carry the platforms of the `index`th station
+/// (the report lists stations in the clip's order).
+fn platform_layers(clip: &Clip, index: usize) -> Vec<i32> {
+    let Some(group) = clip.station_groups.get(index) else { return Vec::new() };
     let layers: HashSet<i32> = clip.tracks.iter().filter(|t| t.station_group_id == group.id).map(|t| t.layer).collect();
     let mut layers: Vec<i32> = layers.into_iter().collect();
     layers.sort_unstable();
@@ -85,6 +86,14 @@ fn platform_layers(clip: &Clip, station: &str) -> Vec<i32> {
 
 fn stations<'a>(r: &'a ImportReport, name: &str, category: &str) -> Vec<&'a StationReport> {
     r.stations.iter().filter(|s| s.name.contains(name) && s.category == category).collect()
+}
+
+/// Indices of the stations whose name contains any of `names`, in `category`.
+fn station_indices(r: &ImportReport, names: &[&str], category: &str) -> Vec<usize> {
+    r.stations.iter().enumerate()
+        .filter(|(_, s)| s.category == category && names.iter().any(|n| s.name.contains(n)))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// Collects failed expectations so one run reports all of them.
@@ -108,23 +117,41 @@ fn check_station(c: &mut Checks, r: &ImportReport, name: &str, category: &str, m
 }
 
 fn check_tram_area(c: &mut Checks, a: &Imported) {
-    for name in ["Hauptwache", "Konstablerwache", "Willy-Brandt-Platz"] {
+    // No tram stops at Hauptwache: trams serve Konstablerwache and Willy-Brandt-Platz.
+    for name in ["Konstablerwache", "Willy-Brandt-Platz"] {
         check_station(c, &a.report, name, TRAM, 1, (15.0, 120.0));
     }
     for name in ["Hauptwache", "Konstablerwache"] {
         check_station(c, &a.report, name, METRO, 2, (60.0, 220.0));
-        for st in stations(&a.report, name, METRO) {
-            let layers = platform_layers(&a.clip, &st.name);
-            c.expect(layers.iter().all(|&l| l < 0), format!("U-Bahn {} platforms underground, layers {layers:?}", st.name));
+        c.expect(stations(&a.report, name, METRO).len() == 1, format!("one U-Bahn station {name}"));
+        for i in station_indices(&a.report, &[name], METRO) {
+            let layers = platform_layers(&a.clip, i);
+            c.expect(layers.iter().all(|&l| l < 0), format!("U-Bahn {name} platforms underground, layers {layers:?}"));
         }
+    }
+    check_names(c, &a.report);
+}
+
+/// Every station has a name, and no rail station takes a bus station's name.
+fn check_names(c: &mut Checks, r: &ImportReport) {
+    for s in &r.stations {
+        c.expect(!s.name.is_empty(), format!("{} station with {} platforms has a name", s.category, s.platforms));
+        c.expect(!s.name.contains("Fernbus"), format!("{} is not named after the bus terminal", s.name));
     }
 }
 
 fn check_hbf_area(c: &mut Checks, a: &Imported) {
-    let hbf = stations(&a.report, "Hauptbahnhof", RAIL);
-    let platforms: usize = hbf.iter().map(|s| s.platforms).sum();
+    let hbf = station_indices(&a.report, &["Hauptbahnhof", "Hbf"], RAIL);
+    let platforms: usize = hbf.iter().map(|&i| a.report.stations[i].platforms).sum();
     c.expect(platforms >= 20, format!("Hauptbahnhof has at least 20 platform tracks, got {platforms}"));
-    let layers: Vec<i32> = hbf.iter().flat_map(|s| platform_layers(&a.clip, &s.name)).collect();
+    for &i in &hbf {
+        let st = &a.report.stations[i];
+        for len in &st.lengths_m {
+            c.expect(*len >= 100.0, format!("{}: platform length {len:.0} m at least 100 m", st.name));
+        }
+    }
+    check_names(c, &a.report);
+    let layers: Vec<i32> = hbf.iter().flat_map(|&i| platform_layers(&a.clip, i)).collect();
     c.expect(layers.iter().any(|&l| l < 0), format!("underground S-Bahn platforms found, layers {layers:?}"));
     c.expect(layers.iter().any(|&l| l >= 0), format!("surface platforms found, layers {layers:?}"));
 }

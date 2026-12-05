@@ -34,6 +34,13 @@ const SAME_FACE_OVERLAP: f64 = 0.5;
 const STOP_COVERED: f64 = 50.0;
 /// Half the gap left around a switch that splits a platform (m).
 const SWITCH_HALF_GAP: f64 = 3.0;
+/// A track must run along at least this share of a platform's length; tracks
+/// that only touch it (crossing lines, other levels' tracks) are not served.
+const MIN_COVER: f64 = 0.5;
+/// Pieces of a platform split at a switch shorter than this share are dropped.
+const MIN_PIECE_SHARE: f64 = 0.2;
+/// Level classes tried for an untagged feature, preferred first on a tie.
+const LEVEL_CLASSES: [i8; 3] = [0, -1, 1];
 
 /// Where a platform stretch came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +87,9 @@ pub(super) fn find_stretches(net: &Network, f: &Features, s: &StationImportSetti
     for (pi, p) in f.platforms.iter().enumerate() {
         let reach = if p.is_area { AREA_REACH } else { LINE_REACH };
         let dist = |q: (f64, f64), scale: f64| platform_distance(q, &p.parts, p.is_area) * scale;
-        let runs = runs_near(net, &p.parts.iter().flatten().copied().collect::<Vec<_>>(), reach, p.vertical, &p.modes, &dist);
+        let pts: Vec<(f64, f64)> = p.parts.iter().flatten().copied().collect();
+        let vertical = p.vertical.unwrap_or_else(|| infer_vertical(net, &pts, reach));
+        let runs = runs_near(net, &pts, reach, vertical, &p.modes, &dist);
         let (runs, by_ref) = filter_by_ref(net, runs, &p.refs);
         let method = if by_ref { Method::TrackRef } else { Method::Outline };
         for run in one_track_per_face(runs) {
@@ -89,7 +98,8 @@ pub(super) fn find_stretches(net: &Network, f: &Features, s: &StationImportSetti
     }
     for (ei, e) in f.edges.iter().enumerate() {
         let dist = |q: (f64, f64), scale: f64| point_polyline_dist(q, &e.line) * scale;
-        let runs = runs_near(net, &e.line, EDGE_REACH, e.vertical, &Modes::default(), &dist);
+        let vertical = e.vertical.unwrap_or_else(|| infer_vertical(net, &e.line, EDGE_REACH));
+        let runs = runs_near(net, &e.line, EDGE_REACH, vertical, &Modes::default(), &dist);
         let (runs, _) = filter_by_ref(net, runs, &e.refs);
         if let Some(run) = runs.into_iter().min_by(|a, b| a.offset.total_cmp(&b.offset)) {
             push_unique(&mut out, stretch(net, &run, Source::Edge(ei), Method::Edge));
@@ -136,6 +146,9 @@ fn runs_near(
     let pad = reach / scale;
     let axis = principal_axis(pts);
     let centre = super::features::centroid(pts);
+    let along_axis = |p: (f64, f64)| (p.0 - centre.0) * axis.0 + (p.1 - centre.1) * axis.1;
+    let (lo, hi) = pts.iter().map(|&p| along_axis(p)).fold((f64::MAX, f64::MIN), |(lo, hi), a| (lo.min(a), hi.max(a)));
+    let min_span = MIN_COVER * (hi - lo);
     let mut segs_by_route: HashMap<usize, (usize, usize)> = HashMap::new();
     for (ri, si) in net.grid.query(bbox(pts.iter().copied(), pad)) {
         let e = segs_by_route.entry(ri).or_insert((si, si));
@@ -156,15 +169,31 @@ fn runs_near(
         .into_iter()
         .map(|(start, end, offset)| {
             let (start, end) = snap_to_extent((start, end), extent, reach + SAMPLE_STEP);
-            let rel = |p: (f64, f64)| (p.0 - centre.0, p.1 - centre.1);
-            let along_axis = |p: (f64, f64)| { let r = rel(p); r.0 * axis.0 + r.1 * axis.1 };
-            let mid = rel(route.geom.point_at((start + end) / 2.0));
+            let m = route.geom.point_at((start + end) / 2.0);
+            let mid = (m.0 - centre.0, m.1 - centre.1);
             let side = (axis.0 * mid.1 - axis.1 * mid.0).signum();
             let (a, b) = (along_axis(route.geom.point_at(start)), along_axis(route.geom.point_at(end)));
             Run { route: ri, start, end, offset, side, span: (a.min(b), a.max(b)) }
         })
+        .filter(|run| run.span.1 - run.span.0 >= min_span)
         .collect::<Vec<_>>()
     }).collect()
+}
+
+/// Level of a feature without level tags: the class of the tracks that run
+/// closest along its points (the summed nearest distance per class is lowest).
+fn infer_vertical(net: &Network, pts: &[(f64, f64)], reach: f64) -> Vertical {
+    let scale = net.routes.first().map_or(1.0, |r| r.geom.scale);
+    let nearest = |p: (f64, f64), class: i8| net.grid.query(bbox(std::iter::once(p), reach / scale)).into_iter()
+        .map(|(ri, si)| (ri, net.routes[ri].geom.project_seg(p, si)))
+        .filter(|(ri, pr)| net.routes[*ri].attrs_at(pr.along).vertical.class == class)
+        .map(|(_, pr)| pr.offset.min(2.0 * reach))
+        .fold(2.0 * reach, f64::min);
+    let class = LEVEL_CLASSES.into_iter()
+        .map(|c| (c, pts.iter().map(|&p| nearest(p, c)).sum::<f64>()))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(0, |(c, _)| c);
+    Vertical::new(None, class < 0, class > 0)
 }
 
 /// Range along a route (segments `from..to`) covered by a feature's points.
@@ -257,7 +286,9 @@ fn add_stop_stretches(net: &Network, f: &Features, s: &StationImportSettings, ou
     order.sort_by_key(|&i| (!f.stops[i].on_track, f.stops[i].element.1));
     for si in order {
         let stop = &f.stops[si];
-        for (ri, proj) in stop_tracks(net, stop.pos, stop.on_track, stop.vertical, &stop.modes) {
+        let reach = if stop.on_track { ON_TRACK } else { STOP_REACH };
+        let vertical = stop.vertical.unwrap_or_else(|| infer_vertical(net, &[stop.pos], reach));
+        for (ri, proj) in stop_tracks(net, stop.pos, stop.on_track, vertical, &stop.modes) {
             let route = &net.routes[ri];
             if out.iter().any(|o| o.route == ri && proj.along > o.start - STOP_COVERED && proj.along < o.end + STOP_COVERED) {
                 continue;
@@ -312,9 +343,10 @@ fn split_at_switches(net: &Network, stretches: Vec<Stretch>) -> Vec<Stretch> {
         cuts.sort_by(f64::total_cmp);
         let mut pieces = Vec::new();
         let mut start = st.start;
+        let min_piece = MIN_PLATFORM.max(MIN_PIECE_SHARE * (st.end - st.start));
         for j in cuts.iter().copied().chain(std::iter::once(f64::MAX)) {
             let end = if j == f64::MAX { st.end } else { j - SWITCH_HALF_GAP };
-            if end - start >= MIN_PLATFORM {
+            if end - start >= min_piece {
                 pieces.push(Stretch { start, end, ..st.clone() });
             }
             start = j + SWITCH_HALF_GAP;

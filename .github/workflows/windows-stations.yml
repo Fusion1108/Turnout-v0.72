@@ -14,10 +14,6 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: windows-stations-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -52,6 +48,15 @@ jobs:
             ls -l "frankfurt/$name.json"
           done
 
+      # The data as gzipped base64 between markers, for debugging from the log.
+      - name: Print data
+        shell: bash
+        run: |
+          echo "OSM-DATA-BEGIN"
+          tar czf - frankfurt/*.json | base64 -w 0
+          echo
+          echo "OSM-DATA-END"
+
       - name: Import and check
         env:
           TURNOUT_FRANKFURT_OSM: ${{ github.workspace }}/frankfurt
@@ -65,6 +70,11 @@ jobs:
           path: frankfurt/
 
   build:
+    # Only a build that passed the Frankfurt check is published.
+    needs: verify-frankfurt
+    concurrency:
+      group: windows-build-${{ github.ref }}
+      cancel-in-progress: true
     # Pinned off windows-latest: its VS18/CMake 4.4 image breaks mbgl's
     # vendored-vcpkg bootstrap. See the note in ci.yml.
     runs-on: windows-2022

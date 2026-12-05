@@ -84,7 +84,7 @@ fn is_level_crossing(
     if node_a == node_b && near_a < SHARED_NODE_SNAP {
         return f.crossings.contains(&node_a);
     }
-    a.attrs[si].vertical.class == b.attrs[sj].vertical.class
+    a.attrs[si].vertical.same_level(b.attrs[sj].vertical)
 }
 
 fn merge(mut downs: Vec<Downgrade>) -> Vec<Downgrade> {

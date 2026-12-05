@@ -23,6 +23,8 @@ use super::RouteData;
 
 const MS_TO_KMH: f64 = 3.6;
 const TRACKPACK_NAME: &str = "Trackpack: Rail";
+/// Crossing places closer than ~1 m (1e-5 degrees) are one place.
+const PLACE_ROUNDING: f64 = 1e5;
 
 pub(super) struct Planner<'a> {
     extras: &'a ImportExtras,
@@ -137,7 +139,7 @@ impl<'a> Planner<'a> {
             name: TRACKPACK_NAME.to_string(),
             workshop_id: catalog.mod_meta().source_path.clone(),
         });
-        report.downgrades = self.downgrades.iter().map(|g| {
+        report.downgrades = one_per_place(self.downgrades.iter().map(|g| {
             let (lat, lon) = mercator_to_latlon(g.at.0, g.at.1);
             DowngradeReport {
                 lat, lon,
@@ -145,9 +147,17 @@ impl<'a> Planner<'a> {
                 from_kmh: catalog.kmh_of(g.from_key),
                 to_kmh: catalog.kmh_of(fallback),
             }
-        }).collect();
+        }).collect());
         Ok(())
     }
+}
+
+/// Both tracks of a crossing are slowed; list the place once, with the longer section.
+fn one_per_place(mut downgrades: Vec<DowngradeReport>) -> Vec<DowngradeReport> {
+    let place = |d: &DowngradeReport| ((d.lat * PLACE_ROUNDING).round() as i64, (d.lon * PLACE_ROUNDING).round() as i64);
+    downgrades.sort_by(|a, b| place(a).cmp(&place(b)).then(b.length_m.total_cmp(&a.length_m)));
+    downgrades.dedup_by(|later, kept| place(later) == place(kept));
+    downgrades
 }
 
 /// The node's speed limit (m/s, 0 = the kind's own top speed), never above

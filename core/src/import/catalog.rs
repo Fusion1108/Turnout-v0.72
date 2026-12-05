@@ -97,6 +97,15 @@ impl Vertical {
         }
     }
 
+    /// Whether two crossing tracks meet at one level (a diamond crossing).
+    #[must_use]
+    pub fn same_level(self, other: Self) -> bool {
+        self.class == other.class && match (self.value, other.value) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
+    }
+
     fn horizon(self) -> usize {
         match self.class {
             c if c > 0 => HORIZON_ELEVATED,

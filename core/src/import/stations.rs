@@ -58,7 +58,7 @@ pub(super) fn build_stations(
     s: &StationImportSettings,
     floor_kind: i32,
 ) -> StationOutput {
-    let plans = group(stretches, idx.net, f, s);
+    let plans = merge_same_stations(group(stretches, idx.net, f, s), stretches, idx.net, s);
     let mut out = StationOutput { groups: Vec::new(), buildings: Vec::new(), reports: Vec::new() };
     for (pi, plan) in plans.iter().enumerate() {
         let id = STATION_ID_BASE + pi as i64 + 1;
@@ -213,6 +213,42 @@ fn group(stretches: &[Stretch], net: &Network, f: &Features, s: &StationImportSe
             StationPlan { category: stretches[c[0]].category, stretches: c, names }
         }).collect::<Vec<_>>()
     }).collect()
+}
+
+/// Join stations of one category that are the same place under two names
+/// ("Hauptwache" and "Frankfurt Hauptwache") or one name split between a
+/// `stop_area` and loose platforms. The larger station's name is kept.
+fn merge_same_stations(plans: Vec<StationPlan>, stretches: &[Stretch], net: &Network, s: &StationImportSettings) -> Vec<StationPlan> {
+    let mut out: Vec<StationPlan> = Vec::new();
+    for plan in plans {
+        let same = out.iter_mut().find(|o| {
+            (s.merge_categories || o.category == plan.category)
+                && same_station_name(o.names.as_ref(), plan.names.as_ref())
+                && nearest_gap(&o.stretches, &plan.stretches, stretches, net) <= s.station_merge_distance_m
+        });
+        match same {
+            Some(o) => {
+                if plan.stretches.len() > o.stretches.len() { o.names = plan.names; }
+                o.stretches.extend(plan.stretches);
+            }
+            None => out.push(plan),
+        }
+    }
+    out
+}
+
+/// Equal names, or one is the other with a leading word such as a city name.
+fn same_station_name(a: Option<&Names>, b: Option<&Names>) -> bool {
+    let (Some(a), Some(b)) = (a.and_then(Names::name), b.and_then(Names::name)) else { return false };
+    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    a == b || a.ends_with(&format!(" {b}")) || b.ends_with(&format!(" {a}"))
+}
+
+/// Smallest distance (m) between the midpoints of two sets of stretches.
+fn nearest_gap(a: &[usize], b: &[usize], stretches: &[Stretch], net: &Network) -> f64 {
+    a.iter().flat_map(|&i| b.iter().map(move |&j| (i, j)))
+        .map(|(i, j)| dist(stretch_mid(&stretches[i], net), stretch_mid(&stretches[j], net)) * net.routes[stretches[i].route].geom.scale)
+        .fold(f64::MAX, f64::min)
 }
 
 fn stop_area_index(f: &Features) -> HashMap<ElementRef, usize> {

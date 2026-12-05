@@ -76,7 +76,8 @@ pub(super) struct Platform {
     pub parts: Vec<Vec<(f64, f64)>>,
     pub is_area: bool,
     pub refs: Vec<String>,
-    pub vertical: Vertical,
+    /// Level from the feature's own tags; `None` when it carries none.
+    pub vertical: Option<Vertical>,
     pub modes: Modes,
     pub names: Names,
 }
@@ -87,7 +88,7 @@ pub(super) struct PlatformEdge {
     pub element: ElementRef,
     pub line: Vec<(f64, f64)>,
     pub refs: Vec<String>,
-    pub vertical: Vertical,
+    pub vertical: Option<Vertical>,
 }
 
 /// A stop position or stop marker point.
@@ -98,7 +99,7 @@ pub(super) struct StopPoint {
     /// The stop lies on a railway way (a node of the track).
     pub on_track: bool,
     pub length_m: Option<f64>,
-    pub vertical: Vertical,
+    pub vertical: Option<Vertical>,
     pub modes: Modes,
     pub names: Names,
 }
@@ -172,6 +173,13 @@ fn vertical_of(tags: &serde_json::Value) -> Vertical {
     Vertical::new(value, tunnel, bridge)
 }
 
+/// Level of a platform, edge or stop, or `None` when no level tag is set: such
+/// features take the level of the tracks they run along.
+fn feature_vertical(tags: &serde_json::Value) -> Option<Vertical> {
+    const LEVEL_KEYS: [&str; 5] = ["layer", "level", "tunnel", "bridge", "location"];
+    LEVEL_KEYS.iter().any(|k| tag(tags, k).is_some()).then(|| vertical_of(tags))
+}
+
 fn parse_length(value: Option<&str>) -> Option<f64> {
     let v = value?.trim();
     let v = v.strip_suffix('m').unwrap_or(v).trim();
@@ -219,7 +227,7 @@ pub(super) fn parse_features(json: &serde_json::Value, railway_types: &[String])
                 element: ('w', id),
                 line: coords,
                 refs: split_refs(tag(tags, "ref")),
-                vertical: vertical_of(tags),
+                vertical: feature_vertical(tags),
             });
         } else if is_platform_tags(tags) {
             let is_area = coords.first() == coords.last() && coords.len() >= 4;
@@ -337,7 +345,7 @@ fn add_node_feature(f: &mut Features, id: u64, pos: (f64, f64), tags: &serde_jso
             pos,
             on_track: on_track && pt != Some("platform"),
             length_m: parse_length(tag(tags, "length")),
-            vertical: vertical_of(tags),
+            vertical: feature_vertical(tags),
             modes: modes.clone(),
             names: Names::from_tags(tags),
         });
@@ -358,6 +366,8 @@ fn add_station(f: &mut Features, pos: (f64, f64), tags: &serde_json::Value) {
             _ => modes,
         };
     }
+    // A public_transport=station with no rail mode is a bus or ferry station.
+    if modes.0.is_empty() && tag(tags, "railway").is_none() { return; }
     f.stations.push(StationNode { pos, modes, names });
 }
 
@@ -369,7 +379,7 @@ fn platform(element: ElementRef, parts: Vec<Vec<(f64, f64)>>, is_area: bool, tag
         parts,
         is_area,
         refs,
-        vertical: vertical_of(tags),
+        vertical: feature_vertical(tags),
         modes: Modes::from_tags(tags),
         names: Names::from_tags(tags),
     }
