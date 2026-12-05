@@ -93,8 +93,11 @@ jobs:
 
       # maplibre-native's C++ core takes most of the build; keep the cargo git
       # checkout (with the vcpkg libs built into it), the registry and target/.
-      - name: Cache cargo + target
-        uses: actions/cache@v4
+      # Restored and saved as separate steps, so a build that fails only at
+      # publishing still keeps its compiled cache.
+      - name: Restore cargo + target
+        id: cargo-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry/index
@@ -135,18 +138,42 @@ jobs:
       - name: Core tests
         run: cargo test -p turnout-core
 
+      # The workflow token may not create a tag on a commit that changes
+      # workflow files (as this branch does), so the release tag is put on the
+      # default branch; the body names the commit the installer was built from.
       - name: Build installer and publish release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: stations-v__VERSION__-build${{ github.run_number }}
+          releaseCommitish: ${{ github.event.repository.default_branch }}
           releaseName: "Turnout Stations v__VERSION__ (build ${{ github.run_number }})"
           releaseBody: |
             Windows 64-bit installer: download the file ending in `_x64-setup.exe` below.
             Unsigned build, so Windows SmartScreen may warn: choose "More info" → "Run anyway".
             Installs as "Turnout Stations" next to the original Turnout. Auto-update is off.
+            Built from ${{ github.ref_name }} at ${{ github.sha }}.
           releaseDraft: false
           prerelease: false
           args: --bundles nsis
           assetNamePattern: "[name]_[arch][_setup][ext]"
+
+      - name: Keep installer
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: turnout-stations-windows-x64
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: ignore
+
+      - name: Save cargo + target
+        if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            target
+          key: stations-win-mln${{ env.MLN_REV }}-${{ hashFiles('**/Cargo.lock') }}
