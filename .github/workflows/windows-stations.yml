@@ -46,7 +46,7 @@ jobs:
           for spec in "tram:50.1050,8.6700,50.1170,8.6900" "hbf:50.1015,8.6520,50.1110,8.6750" "fra:50.0440,8.5550,50.0600,8.5900"; do
             name=${spec%%:*}; bbox=${spec#*:}
             for attempt in 1 2 3; do
-              curl -sS --fail -m 200 --data-urlencode "data=$(query "$bbox")" https://overpass-api.de/api/interpreter -o "frankfurt/$name.json" && break
+              curl -sS --fail -m 200 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$(query "$bbox")" https://overpass-api.de/api/interpreter -o "frankfurt/$name.json" && break
               sleep 30
             done
             ls -l "frankfurt/$name.json"
