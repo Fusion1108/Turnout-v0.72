@@ -44,27 +44,47 @@ impl Names {
 /// Modes a platform or stop declares (`train=yes`, `tram=yes`, ...). Empty when
 /// none are tagged, meaning any category.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Modes(Vec<Category>);
+pub(super) struct Modes {
+    /// Categories tagged `=yes`.
+    only: Vec<Category>,
+    /// Categories tagged `=no` (e.g. an S-Bahn platform's `subway=no`).
+    not: Vec<Category>,
+}
+
+/// Mode keys and the categories they stand for.
+const MODE_KEYS: [(&str, &[Category]); 5] = [
+    ("tram", &[Category::Tram]),
+    ("subway", &[Category::Metro]),
+    ("light_rail", &[Category::Metro]),
+    ("monorail", &[Category::Metro]),
+    ("train", &[Category::Rail, Category::HighSpeed]),
+];
 
 impl Modes {
     fn from_tags(tags: &serde_json::Value) -> Self {
-        let yes = |k: &str| tags.get(k).and_then(|v| v.as_str()) == Some("yes");
-        let mut modes = Vec::new();
-        if yes("tram") { modes.push(Category::Tram); }
-        if yes("subway") || yes("light_rail") || yes("monorail") { modes.push(Category::Metro); }
-        if yes("train") { modes.extend([Category::Rail, Category::HighSpeed]); }
-        if tags.get("railway").and_then(|v| v.as_str()) == Some("tram_stop") && modes.is_empty() {
-            modes.push(Category::Tram);
+        let tagged = |value: &str| -> Vec<Category> {
+            MODE_KEYS.iter()
+                .filter(|(k, _)| tags.get(*k).and_then(|v| v.as_str()) == Some(value))
+                .flat_map(|(_, cats)| cats.iter().copied())
+                .collect()
+        };
+        let mut only = tagged("yes");
+        if only.is_empty() && tags.get("railway").and_then(|v| v.as_str()) == Some("tram_stop") {
+            only.push(Category::Tram);
         }
-        Self(modes)
+        Self { only, not: tagged("no") }
+    }
+
+    fn of(only: &[Category]) -> Self {
+        Self { only: only.to_vec(), not: Vec::new() }
     }
 
     pub fn allows(&self, category: Category) -> bool {
-        self.0.is_empty() || self.0.contains(&category)
+        !self.not.contains(&category) && (self.only.is_empty() || self.only.contains(&category))
     }
 
     fn is_rail(&self) -> bool {
-        !self.0.is_empty()
+        !self.only.is_empty()
     }
 }
 
@@ -110,6 +130,8 @@ pub(super) struct StationNode {
     pub pos: (f64, f64),
     pub modes: Modes,
     pub names: Names,
+    /// Level from the node's tags (e.g. an underground station's `tunnel=yes`).
+    pub vertical: Option<Vertical>,
 }
 
 #[derive(Debug, Clone)]
@@ -359,16 +381,18 @@ fn add_station(f: &mut Features, pos: (f64, f64), tags: &serde_json::Value) {
     let names = Names::from_tags(tags);
     if names.name().is_none() { return; }
     let mut modes = Modes::from_tags(tags);
-    if modes.0.is_empty() {
+    if !modes.is_rail() {
         modes = match tag(tags, "station") {
-            Some("subway" | "light_rail") => Modes(vec![Category::Metro]),
-            Some("train") => Modes(vec![Category::Rail, Category::HighSpeed]),
+            Some("subway" | "light_rail") => Modes::of(&[Category::Metro]),
+            Some("train") => Modes::of(&[Category::Rail, Category::HighSpeed]),
             _ => modes,
         };
     }
-    // A public_transport=station with no rail mode is a bus or ferry station.
-    if modes.0.is_empty() && tag(tags, "railway").is_none() { return; }
-    f.stations.push(StationNode { pos, modes, names });
+    // Without a rail mode only a railway station tag makes it a rail station,
+    // not a bus station or a `railway=site` marker.
+    let railway_station = matches!(tag(tags, "railway"), Some("station" | "halt" | "tram_stop"));
+    if !modes.is_rail() && !railway_station { return; }
+    f.stations.push(StationNode { pos, modes, names, vertical: feature_vertical(tags) });
 }
 
 fn platform(element: ElementRef, parts: Vec<Vec<(f64, f64)>>, is_area: bool, tags: &serde_json::Value) -> Platform {

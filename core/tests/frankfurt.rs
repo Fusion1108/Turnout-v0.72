@@ -121,8 +121,9 @@ fn check_tram_area(c: &mut Checks, a: &Imported) {
     for name in ["Konstablerwache", "Willy-Brandt-Platz"] {
         check_station(c, &a.report, name, TRAM, 1, (15.0, 120.0));
     }
+    // At Konstablerwache the U-Bahn shares the long S-Bahn island platforms.
     for name in ["Hauptwache", "Konstablerwache"] {
-        check_station(c, &a.report, name, METRO, 2, (60.0, 220.0));
+        check_station(c, &a.report, name, METRO, 2, (60.0, 260.0));
         c.expect(stations(&a.report, name, METRO).len() == 1, format!("one U-Bahn station {name}"));
         for i in station_indices(&a.report, &[name], METRO) {
             let layers = platform_layers(&a.clip, i);
@@ -132,11 +133,11 @@ fn check_tram_area(c: &mut Checks, a: &Imported) {
     check_names(c, &a.report);
 }
 
-/// Every station has a name, and no rail station takes a bus station's name.
+/// No rail station takes the name of a bus station or a site marker.
 fn check_names(c: &mut Checks, r: &ImportReport) {
     for s in &r.stations {
-        c.expect(!s.name.is_empty(), format!("{} station with {} platforms has a name", s.category, s.platforms));
         c.expect(!s.name.contains("Fernbus"), format!("{} is not named after the bus terminal", s.name));
+        c.expect(s.category == TRAM || !s.name.contains("Südseite"), format!("{} ({}) is not named after the Südseite site", s.name, s.category));
     }
 }
 

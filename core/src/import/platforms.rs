@@ -37,8 +37,9 @@ const SWITCH_HALF_GAP: f64 = 3.0;
 /// A track must run along at least this share of a platform's length; tracks
 /// that only touch it (crossing lines, other levels' tracks) are not served.
 const MIN_COVER: f64 = 0.5;
-/// Pieces of a platform split at a switch shorter than this share are dropped.
-const MIN_PIECE_SHARE: f64 = 0.2;
+/// Pieces of a platform split at a switch shorter than this share are dropped:
+/// they are stubs past a crossover at the platform's end.
+const MIN_PIECE_SHARE: f64 = 0.3;
 /// Level classes tried for an untagged feature, preferred first on a tie.
 const LEVEL_CLASSES: [i8; 3] = [0, -1, 1];
 
