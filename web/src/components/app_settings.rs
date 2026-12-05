@@ -195,7 +195,6 @@ pub fn AppSettings() -> impl IntoView {
     let (apple_refresh_status, set_apple_refresh_status) = create_signal(String::new());
     let (status, set_status) = create_signal(String::new());
     let (app_version, set_app_version) = create_signal(String::new());
-    let (update_status, set_update_status) = create_signal(String::new());
     let (loaded, set_loaded) = create_signal(false);
 
     // Load current settings and version
@@ -627,57 +626,10 @@ pub fn AppSettings() -> impl IntoView {
             </fieldset>
 
             <fieldset>
-                <legend>"Updates"</legend>
-                <label on:click=move |_| set_check_updates.update(|v| *v = !*v)>
-                    <i class=move || if check_updates.get() { "fa-solid fa-square-check" } else { "fa-regular fa-square" }></i>
-                    " Check for updates on launch"
-                </label>
-                <nav>
-                    <button type="button" on:click=move |_| {
-                        set_update_status.set("Checking...".into());
-                        spawn_local(async move {
-                            match crate::tauri::check_for_update().await {
-                                Ok(Some(version)) => set_update_status.set(format!("update:v{version}")),
-                                Ok(None) => set_update_status.set("You're up to date".into()),
-                                Err(e) => set_update_status.set(format!("Check failed: {e}")),
-                            }
-                        });
-                    }>
-                        <i class="fa-solid fa-arrows-rotate"></i>
-                        " Check Now"
-                    </button>
-                </nav>
-                {move || {
-                    let s = update_status.get();
-                    if s.is_empty() {
-                        None
-                    } else if let Some(version) = s.strip_prefix("update:") {
-                        let version = version.to_string();
-                        Some(view! {
-                            <p class="path-display">
-                                {format!("Update available: {version}")}
-                                " "
-                                <button type="button" on:click=move |_| {
-                                    set_update_status.set("Downloading...".into());
-                                    spawn_local(async move {
-                                        match crate::tauri::download_and_install_update().await {
-                                            Ok(()) => set_update_status.set("Restarting...".into()),
-                                            Err(e) => set_update_status.set(format!("Update failed: {e}")),
-                                        }
-                                    });
-                                }>
-                                    <i class="fa-solid fa-download"></i>
-                                    " Install & Restart"
-                                </button>
-                            </p>
-                        }.into_any())
-                    } else {
-                        Some(view! { <p class="path-display">{s}</p> }.into_any())
-                    }
-                }}
+                <legend>"Version"</legend>
                 <p class="path-display">{move || {
                     let v = app_version.get();
-                    if v.is_empty() { String::new() } else { format!("Turnout v{v}") }
+                    if v.is_empty() { String::new() } else { format!("Turnout Stations v{v} (자동 업데이트 꺼짐)") }
                 }}</p>
             </fieldset>
 

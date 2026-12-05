@@ -1,0 +1,142 @@
+name: Windows build (Turnout Stations)
+
+# Builds the unsigned Windows x64 installer (NSIS .exe) of this fork and
+# publishes it as a GitHub Release, so it can be downloaded without any local
+# toolchain. Runs on every push to the fork's work branch, on version tags of the
+# form stations-v*, and manually from the Actions tab.
+
+on:
+  push:
+    branches: [claude/nice-goodall-8svew6]
+    tags: ["stations-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-stations-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # Imports real Frankfurt data (tram, U-Bahn, main station with the underground
+  # S-Bahn, airport long-distance station) and checks stations, platforms, track
+  # kinds, speed caps and signals; see core/tests/frankfurt.rs. The generated
+  # blueprints are kept as a workflow artifact.
+  verify-frankfurt:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch Frankfurt OSM data
+        shell: bash
+        run: |
+          mkdir -p frankfurt
+          query() {
+            local b="$1"
+            echo "[out:json][timeout:170];(way[\"railway\"]($b);node[\"railway\"~\"^(station|halt|tram_stop|stop)\$\"]($b);node[\"public_transport\"~\"^(station|stop_position|platform)\$\"]($b);way[\"public_transport\"=\"platform\"]($b);way[\"highway\"=\"platform\"]($b);relation[\"public_transport\"~\"^(stop_area|platform)\$\"]($b);relation[\"railway\"=\"platform\"]($b););(._;>;);out body;"
+          }
+          for spec in "tram:50.1050,8.6700,50.1170,8.6900" "hbf:50.1015,8.6520,50.1110,8.6750" "fra:50.0440,8.5550,50.0600,8.5900"; do
+            name=${spec%%:*}; bbox=${spec#*:}
+            for attempt in 1 2 3; do
+              curl -sS --fail -m 200 --data-urlencode "data=$(query "$bbox")" https://overpass-api.de/api/interpreter -o "frankfurt/$name.json" && break
+              sleep 30
+            done
+            ls -l "frankfurt/$name.json"
+          done
+
+      - name: Import and check
+        env:
+          TURNOUT_FRANKFURT_OSM: ${{ github.workspace }}/frankfurt
+        run: cargo test -p turnout-core --test frankfurt -- --nocapture
+
+      - name: Keep data and blueprints
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frankfurt-blueprints
+          path: frankfurt/
+
+  build:
+    # Pinned off windows-latest: its VS18/CMake 4.4 image breaks mbgl's
+    # vendored-vcpkg bootstrap. See the note in ci.yml.
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Resolve cache key
+        shell: bash
+        run: echo "MLN_REV=$(grep -oE 'maplibre-native-rs\?rev=[0-9a-f]+' Cargo.lock | head -1 | sed 's/.*rev=//')" >> "$GITHUB_ENV"
+
+      # maplibre-native's C++ core takes most of the build; keep the cargo git
+      # checkout (with the vcpkg libs built into it), the registry and target/.
+      - name: Cache cargo + target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            target
+          key: stations-win-mln${{ env.MLN_REV }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            stations-win-mln${{ env.MLN_REV }}-
+
+      - name: Set vcpkg downloads dir
+        shell: bash
+        run: echo "VCPKG_DOWNLOADS=$GITHUB_WORKSPACE/vcpkg-downloads" >> "$GITHUB_ENV"
+
+      - name: Cache vcpkg downloads
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/vcpkg-downloads
+          key: ${{ runner.os }}-vcpkg-downloads-v1
+
+      # maplibre-native's Windows cmake path needs an MSVC environment, Ninja,
+      # and long paths for the deep submodule tree inside the cargo git checkout.
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install build tools
+        shell: pwsh
+        run: |
+          git config --system core.longpaths true
+          if (!(Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
+
+      - name: Install Trunk
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/install_trunk.sh
+
+      - name: Core tests
+        run: cargo test -p turnout-core
+
+      - name: Build installer and publish release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: stations-v__VERSION__-build${{ github.run_number }}
+          releaseName: "Turnout Stations v__VERSION__ (build ${{ github.run_number }})"
+          releaseBody: |
+            Windows 64-bit installer: download the file ending in `_x64-setup.exe` below.
+            Unsigned build, so Windows SmartScreen may warn: choose "More info" → "Run anyway".
+            Installs as "Turnout Stations" next to the original Turnout. Auto-update is off.
+          releaseDraft: false
+          prerelease: false
+          args: --bundles nsis
+          assetNamePattern: "[name]_[arch][_setup][ext]"

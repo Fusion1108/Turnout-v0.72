@@ -8,7 +8,6 @@
     "core:window:allow-set-size",
     "dialog:default",
     "opener:default",
-    "updater:default",
     "sentry:default"
   ]
 }

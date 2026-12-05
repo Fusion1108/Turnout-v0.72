@@ -27,7 +27,7 @@ const STATION_IMPORT_KEY: &str = "station_import";
 
 /// Bundle identifier (from `tauri.conf.json`). Locates the on-disk settings store
 /// before the Tauri store plugin is initialised.
-const APP_IDENTIFIER: &str = "io.sorlie.turnout";
+const APP_IDENTIFIER: &str = "io.github.fusion1108.turnoutstations";
 
 /// Read the raw settings store JSON straight off disk, for startup code that runs
 /// before the Tauri store plugin exists (crash reporting, GPU selection). `None`

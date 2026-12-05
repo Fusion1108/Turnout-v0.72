@@ -246,31 +246,6 @@ pub async fn get_app_version() -> String {
     await_promise(promise).await.ok().and_then(|v| v.as_string()).unwrap_or_default()
 }
 
-pub async fn check_for_update() -> Result<Option<String>, String> {
-    let check_fn = tauri_namespace_fn("updater", "check").ok_or("Updater not available")?;
-    let promise = check_fn.call0(&JsValue::NULL).map_err(|e| format!("{e:?}"))?;
-    let result = await_promise(promise).await?;
-    if result.is_null() || result.is_undefined() {
-        return Ok(None);
-    }
-    Ok(js_sys::Reflect::get(&result, &"version".into()).ok().and_then(|v| v.as_string()))
-}
-
-pub async fn download_and_install_update() -> Result<(), String> {
-    let check_fn = tauri_namespace_fn("updater", "check").ok_or("Updater not available")?;
-    let promise = check_fn.call0(&JsValue::NULL).map_err(|e| format!("{e:?}"))?;
-    let update = await_promise(promise).await?;
-    if update.is_null() || update.is_undefined() {
-        return Err("No update available".into());
-    }
-    let install_fn: js_sys::Function = js_sys::Reflect::get(&update, &"downloadAndInstall".into())
-        .map_err(|_| "downloadAndInstall not available".to_string())?
-        .dyn_into()
-        .map_err(|_| "downloadAndInstall is not a function".to_string())?;
-    let promise = install_fn.call0(&update).map_err(|e| format!("{e:?}"))?;
-    await_promise(promise).await.map(|_| ())
-}
-
 pub async fn get_mods_dir() -> Option<String> {
     let result = invoke("get_mods_dir", &JsValue::NULL).await.ok()?;
     result.as_string()
