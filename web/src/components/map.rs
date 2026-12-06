@@ -69,7 +69,7 @@ fn clear_bbox_display() {
     map_set_geojson("handles", empty_geojson());
 }
 
-/// Draw the built tracks and the built blueprints' outlines.
+/// Draw the built tracks and the areas the built blueprints were imported from.
 fn load_built() {
     spawn_local(async move {
         if let Ok((tracks, outlines)) = crate::tauri::built_geojson().await {
@@ -613,7 +613,7 @@ async fn do_import(s: f64, w: f64, n: f64, e: f64, name: &str, cached_json: Opti
 
     // Step 3: Save via Tauri backend
     set_status.set("Saving blueprint...".into());
-    match crate::tauri::save_blueprint(name, &data).await {
+    match crate::tauri::save_blueprint(name, &data, (s, w, n, e)).await {
         Ok(path) => {
             set_status.set("Ready".into());
             set_success.set(Some(format!("{path}\n{node_count} / 50,000 nodes")));

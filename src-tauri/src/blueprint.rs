@@ -12,6 +12,9 @@ use tauri::{Emitter, Manager};
 use crate::error::{CommandError, CommandResult};
 use crate::settings;
 
+/// The area an import was made from, `[south, west, north, east]`, kept next
+/// to the blueprint so a built blueprint can show what was selected.
+pub const AREA_FILE: &str = "area.json";
 const THUMBNAIL_WIDTH: u32 = 200;
 const THUMBNAIL_HEIGHT: u32 = 150;
 const THUMBNAIL_PADDING: f64 = 10.0;
@@ -273,7 +276,7 @@ pub fn get_mods_dir(app: tauri::AppHandle) -> Option<String> {
 
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
-pub fn save_blueprint(app: tauri::AppHandle, name: String, data: Vec<u8>) -> CommandResult<String> {
+pub fn save_blueprint(app: tauri::AppHandle, name: String, data: Vec<u8>, area: Option<[f64; 4]>) -> CommandResult<String> {
     let mods_dir = resolve_mods_dir(&app).ok_or_else(|| {
         CommandError::NotFound("Could not find Nimby Rails mods folder. Set it in Settings.".into())
     })?;
@@ -289,6 +292,12 @@ pub fn save_blueprint(app: tauri::AppHandle, name: String, data: Vec<u8>) -> Com
     let path = blueprint_dir.join("blueprints.nrclip");
     fs::write(&path, &data)
         .map_err(|e| CommandError::Io(format!("Failed to write file: {e}")))?;
+    let area_path = blueprint_dir.join(AREA_FILE);
+    match area {
+        Some(area) => fs::write(&area_path, serde_json::json!(area).to_string())
+            .map_err(|e| CommandError::Io(format!("Failed to write file: {e}")))?,
+        None => { let _ = fs::remove_file(&area_path); }
+    }
 
     Ok(path.to_string_lossy().to_string())
 }
