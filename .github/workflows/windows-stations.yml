@@ -49,7 +49,7 @@ jobs:
               # A busy server may answer 200 with an error page: keep only JSON data.
               curl -sS --fail -m 200 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$(query "$bbox")" "$server" -o "frankfurt/$name.json" \
                 && head -c 1 "frankfurt/$name.json" | grep -q '{' && grep -q '"elements"' "frankfurt/$name.json" \
-                && ! grep -q '"remark"' "frankfurt/$name.json" && break
+                && ! grep -q '"remark": *"runtime error' "frankfurt/$name.json" && break
               rm -f "frankfurt/$name.json"
               sleep 45
             done
