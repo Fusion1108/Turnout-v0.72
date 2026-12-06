@@ -39,12 +39,15 @@ jobs:
             local b="$1"
             echo "[out:json][timeout:170];(way[\"railway\"]($b);node[\"railway\"~\"^(station|halt|tram_stop|stop)\$\"]($b);node[\"public_transport\"~\"^(station|stop_position|platform)\$\"]($b);way[\"public_transport\"=\"platform\"]($b);way[\"highway\"=\"platform\"]($b);relation[\"public_transport\"~\"^(stop_area|platform)\$\"]($b);relation[\"railway\"=\"platform\"]($b););(._;>;);out body;"
           }
+          servers=(https://overpass-api.de/api/interpreter https://overpass.private.coffee/api/interpreter)
           # mainz: tram stop names, printed with the data for inspection.
           for spec in "tram:50.1050,8.6700,50.1170,8.6900" "hbf:50.1015,8.6520,50.1110,8.6750" "fra:50.0440,8.5550,50.0600,8.5900" "mainz:49.9900,8.2450,50.0080,8.2850"; do
             name=${spec%%:*}; bbox=${spec#*:}
-            for attempt in 1 2 3; do
-              curl -sS --fail -m 200 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$(query "$bbox")" https://overpass-api.de/api/interpreter -o "frankfurt/$name.json" && break
-              sleep 30
+            # Overpass servers are often busy: retry, alternating with a mirror.
+            for attempt in 1 2 3 4 5 6; do
+              server=${servers[$(( (attempt - 1) % ${#servers[@]} ))]}
+              curl -sS --fail -m 200 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$(query "$bbox")" "$server" -o "frankfurt/$name.json" && break
+              sleep 45
             done
             ls -l "frankfurt/$name.json"
           done
