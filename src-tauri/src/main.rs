@@ -3,6 +3,7 @@
 mod apple_token;
 mod arcgis;
 mod blueprint;
+mod built;
 mod cartometro;
 mod crash_reporting;
 mod error;
@@ -344,6 +345,11 @@ fn main() {
             blueprint::delete_blueprint,
             blueprint::rename_blueprint,
             blueprint::open_blueprint_folder,
+            built::list_built,
+            built::mark_built,
+            built::add_built,
+            built::remove_built,
+            built::built_geojson,
             settings::get_settings,
             settings::set_settings,
             settings::pick_folder,

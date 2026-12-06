@@ -52,6 +52,12 @@ pub fn handles_geojson(w: f64, s: f64, e: f64, n: f64) -> String {
     format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, features.join(","))
 }
 
+/// A `FeatureCollection` of rectangles `(south, west, north, east)`.
+pub fn rects_geojson(rects: impl Iterator<Item = (f64, f64, f64, f64)>) -> String {
+    let features: Vec<String> = rects.map(|(s, w, n, e)| bbox_geojson(w, s, e, n)).collect();
+    format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, features.join(","))
+}
+
 /// An empty `FeatureCollection`, used to clear a rendered source.
 pub fn empty_geojson() -> &'static str {
     r#"{"type":"FeatureCollection","features":[]}"#

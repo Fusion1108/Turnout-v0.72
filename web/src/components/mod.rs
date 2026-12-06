@@ -11,6 +11,7 @@ mod tile_download;
 mod tutorial;
 mod station_import_options;
 mod import_result;
+mod built_list;
 
 pub use map::Map;
 pub use search::Search;

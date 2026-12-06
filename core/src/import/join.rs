@@ -39,17 +39,25 @@ pub type Segment = ((f64, f64), (f64, f64));
 /// game's curves between the nodes.
 #[must_use]
 pub fn blueprint_segments(file: &NrclipFile) -> Vec<Segment> {
+    blueprint_lines(file, CURVE_SAMPLES).iter()
+        .flat_map(|line| line.windows(2).map(|w| (latlon_to_mercator(w[0].0, w[0].1), latlon_to_mercator(w[1].0, w[1].1))))
+        .collect()
+}
+
+/// Each run of linked tracks in a blueprint file as `(lat, lon)` degrees,
+/// placed where the game places them about the clip center, with `samples`
+/// points per curve between two nodes.
+#[must_use]
+pub fn blueprint_lines(file: &NrclipFile, samples: u32) -> Vec<Vec<(f64, f64)>> {
     file.collections.iter().flat_map(|c| &c.clips).flat_map(|clip| {
         let lat = merc_y_to_lat_rad(clip.center_y);
         let lon = clip.center_x / EARTH_RADIUS;
-        let to_merc = move |(dx, dy): (f64, f64)| {
-            let (lat2, lon2) = forward_geodesic(lat, lon, dx, dy);
-            latlon_to_mercator(lat2.to_degrees(), lon2.to_degrees())
-        };
-        chains(&clip.tracks).into_iter()
-            .flat_map(|chain| curve(&chain))
-            .map(move |(a, b)| (to_merc(a), to_merc(b)))
-            .collect::<Vec<_>>()
+        chains(&clip.tracks).into_iter().map(move |chain| {
+            curve(&chain, samples).into_iter().map(|(dx, dy)| {
+                let (lat2, lon2) = forward_geodesic(lat, lon, dx, dy);
+                (lat2.to_degrees(), lon2.to_degrees())
+            }).collect()
+        }).collect::<Vec<_>>()
     }).collect()
 }
 
@@ -70,14 +78,11 @@ fn chains(tracks: &[Track]) -> Vec<Vec<(f64, f64)>> {
     }).collect()
 }
 
-/// Short straight pieces along the game's curve through `points`.
-fn curve(points: &[(f64, f64)]) -> Vec<((f64, f64), (f64, f64))> {
-    hobby_spline(points).iter().flat_map(|seg| {
-        (0..CURVE_SAMPLES).map(move |i| {
-            let t = |i: u32| f64::from(i) / f64::from(CURVE_SAMPLES);
-            (bezier_point(seg, t(i)), bezier_point(seg, t(i + 1)))
-        })
-    }).collect()
+/// Points along the game's curve through `points`, `samples` per curve.
+fn curve(points: &[(f64, f64)], samples: u32) -> Vec<(f64, f64)> {
+    let segs = hobby_spline(points);
+    let inner = segs.iter().flat_map(|seg| (0..samples).map(move |i| bezier_point(seg, f64::from(i) / f64::from(samples))));
+    inner.chain(points.last().copied()).collect()
 }
 
 /// Existing segments indexed by grid cell.

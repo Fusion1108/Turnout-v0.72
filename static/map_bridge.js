@@ -25,8 +25,9 @@ let _applied_style = null;
 
 const STYLE_LIGHT = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json";
 const STYLE_DARK = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
-const CUSTOM_SOURCE_IDS = ["preview", "bbox", "handles", "kmz-overlay"];
-const CUSTOM_LAYER_IDS = ["preview-glow", "preview-layer", "bbox-fill", "bbox-outline", "handles-layer", "kmz-overlay-layer"];
+const CUSTOM_SOURCE_IDS = ["preview", "bbox", "handles", "kmz-overlay", "built", "built-outline", "grid"];
+const CUSTOM_LAYER_IDS = ["preview-glow", "preview-layer", "bbox-fill", "bbox-outline", "handles-layer", "kmz-overlay-layer",
+    "built-outline-fill", "built-outline-line", "built-tracks", "grid-lines"];
 const PREVIEW_COLOR = "#0693FF";
 const PREVIEW_LINE_WIDTH = 4;
 const PREVIEW_GLOW_WIDTH = 8;
@@ -337,6 +338,17 @@ window.map_on_mousemove = function(callback) {
     if (_map) _map.on("mousemove", function(e) {
         callback(e.lngLat.lng, e.lngLat.lat);
     });
+};
+
+window.map_on_moveend = function(callback) {
+    if (_map) _map.on("moveend", function() { callback(); });
+};
+
+// The visible area as [west, south, east, north].
+window.map_get_bounds = function() {
+    if (!_map) return [];
+    const b = _map.getBounds();
+    return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
 };
 
 window.map_fly_to = function(lng, lat, zoom) {

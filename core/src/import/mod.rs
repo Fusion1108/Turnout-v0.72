@@ -34,7 +34,7 @@ use build::{attach_branches, build_track_nodes, serialize_to_nrclip};
 use planner::Planner;
 pub use catalog::{Category, TrackCatalog, TRACKPACK_SPEEDS_KMH, TRACKPACK_WORKSHOP_ID};
 pub use features::overpass_query;
-pub use join::{blueprint_segments, Segment};
+pub use join::{blueprint_lines, blueprint_segments, Segment};
 pub use settings::{DowngradeReport, ImportExtras, ImportReport, PlatformLengths, RequiredMod, StationImportSettings, StationReport, TrackSource};
 use simplify::{simplify_routes, subdivide_long_segments};
 

@@ -42,6 +42,16 @@ pub fn BlueprintDrawer(
     let (editing, set_editing) = create_signal::<Option<String>>(None);
     let (edit_value, set_edit_value) = create_signal(String::new());
     let (error_msg, set_error_msg) = create_signal::<Option<String>>(None);
+    let (built, set_built) = create_signal::<Vec<String>>(Vec::new());
+
+    let refresh_built = move || {
+        spawn_local(async move {
+            match crate::tauri::list_built().await {
+                Ok(names) => set_built.set(names),
+                Err(e) => set_error_msg.set(Some(e)),
+            }
+        });
+    };
 
     let refresh = move || {
         set_loading.set(true);
@@ -70,6 +80,7 @@ pub fn BlueprintDrawer(
         let is_open = open.get();
         if is_open && prev_open != Some(true) {
             refresh();
+            refresh_built();
         }
         is_open
     });
@@ -80,6 +91,22 @@ pub fn BlueprintDrawer(
             refresh();
         }
     });
+
+    crate::tauri::listen_to_events(&["built-changed"], move |_| refresh_built());
+
+    let on_toggle_built = move |folder_name: String| {
+        let is_built = built.get_untracked().contains(&folder_name);
+        spawn_local(async move {
+            let result = if is_built {
+                crate::tauri::remove_built(&folder_name).await
+            } else {
+                crate::tauri::mark_built(&folder_name).await
+            };
+            if let Err(e) = result {
+                set_error_msg.set(Some(e));
+            }
+        });
+    };
 
     let on_fly_to = move |bp: BlueprintInfo| {
         map_fly_to(bp.center_lon, bp.center_lat, 12.0);
@@ -158,6 +185,8 @@ pub fn BlueprintDrawer(
                     on:input=move |ev| set_search.set(leptos::event_target_value(&ev))
                 />
 
+                <super::built_list::BuiltList built=built set_error=set_error_msg />
+
                 <Show when=move || error_msg.get().is_some()>
                     <p class="error">{move || error_msg.get().unwrap_or_default()}</p>
                 </Show>
@@ -188,6 +217,11 @@ pub fn BlueprintDrawer(
                         let folder_open = folder.clone();
                         let folder_del = folder.clone();
                         let folder_rename = bp.clone();
+                        let folder_built = folder.clone();
+                        let is_built = {
+                            let folder = folder.clone();
+                            move || built.get().contains(&folder)
+                        };
                         let is_editing = {
                             let folder = folder.clone();
                             move || editing.get().as_deref() == Some(&folder)
@@ -244,10 +278,19 @@ pub fn BlueprintDrawer(
                                         fallback={
                                             let folder_open = folder_open.clone();
                                             let folder_del = folder_del.clone();
+                                            let folder_built = folder_built.clone();
+                                            let is_built = is_built.clone();
                                             move || {
                                                 let fo = folder_open.clone();
                                                 let fd = folder_del.clone();
+                                                let fb = folder_built.clone();
+                                                let is_built = is_built.clone();
                                                 view! {
+                                                    <button class="icon-btn built-toggle" class:active=is_built
+                                                        title="게임에서 다 지었으면 건설 완료로 표시 (다시 누르면 해제)"
+                                                        on:click=move |_| on_toggle_built(fb.clone())>
+                                                        <i class="fa-solid fa-hammer"></i>
+                                                    </button>
                                                     <button class="icon-btn" title="Open folder" on:click=move |_| on_open_folder(fo.clone())>
                                                         <i class="fa-solid fa-folder-open"></i>
                                                     </button>

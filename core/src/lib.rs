@@ -8,6 +8,7 @@ pub mod import;
 pub mod geojson;
 pub mod geojson_reader;
 pub mod geo;
+pub mod grid;
 pub mod kml;
 pub mod orm_glyphs;
 pub mod orm_levels;

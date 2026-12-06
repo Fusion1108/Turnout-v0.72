@@ -311,6 +311,36 @@ pub async fn delete_blueprint(folder_name: &str) -> Result<(), String> {
     invoke_obj("delete_blueprint", args).await.map(|_| ())
 }
 
+pub async fn list_built() -> Result<Vec<String>, String> {
+    let result = invoke("list_built", &JsValue::NULL).await?;
+    from_js(result).ok_or_else(|| "unexpected response".into())
+}
+
+pub async fn mark_built(folder_name: &str) -> Result<(), String> {
+    let args = js_sys::Object::new();
+    set(&args, "folderName", folder_name);
+    invoke_obj("mark_built", args).await.map(|_| ())
+}
+
+pub async fn add_built(file_name: &str, data: &[u8]) -> Result<(), String> {
+    let args = js_sys::Object::new();
+    set(&args, "fileName", file_name);
+    set(&args, "data", js_sys::Uint8Array::from(data));
+    invoke_obj("add_built", args).await.map(|_| ())
+}
+
+pub async fn remove_built(name: &str) -> Result<(), String> {
+    let args = js_sys::Object::new();
+    set(&args, "name", name);
+    invoke_obj("remove_built", args).await.map(|_| ())
+}
+
+/// The built tracks and the built blueprints' outlines, as `GeoJSON`.
+pub async fn built_geojson() -> Result<(String, String), String> {
+    let result = invoke("built_geojson", &JsValue::NULL).await?;
+    from_js(result).ok_or_else(|| "unexpected response".into())
+}
+
 pub async fn rename_blueprint(old_name: &str, new_name: &str) -> Result<(), String> {
     let args = js_sys::Object::new();
     set(&args, "oldName", old_name);

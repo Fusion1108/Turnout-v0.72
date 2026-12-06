@@ -22,8 +22,8 @@ pub fn import_orm(
     };
 
     if extras.join_blueprints {
-        on_progress("Reading existing blueprints...");
-        extras.existing_tracks = crate::blueprint::existing_track_segments(&app, &name);
+        on_progress("Reading built blueprints...");
+        extras.existing_tracks = crate::built::built_segments(&app);
     }
 
     let out = turnout_core::import::import_orm(

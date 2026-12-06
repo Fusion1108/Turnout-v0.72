@@ -1,4 +1,4 @@
-use leptos::{wasm_bindgen, component, view, web_sys, WriteSignal, ReadSignal, IntoView, create_node_ref, html, create_signal, store_value, create_effect, SignalGet, SignalGetUntracked, SignalSet, SignalUpdate, spawn_local, Callback, Show};
+use leptos::{wasm_bindgen, component, view, web_sys, WriteSignal, ReadSignal, IntoView, create_node_ref, html, create_signal, create_memo, store_value, create_effect, SignalGet, SignalGetUntracked, SignalSet, SignalUpdate, spawn_local, Callback, Show, CollectView, StoredValue};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -8,6 +8,18 @@ const BBOX_COLOR: &str = "#4a9eff";
 const BBOX_ERROR_COLOR: &str = "#d32f2f";
 const HANDLE_COLOR: &str = "#4a9eff";
 const HANDLE_RADIUS: f64 = 6.0;
+const BUILT_COLOR: &str = "#7a7a7a";
+const BUILT_TRACK_WIDTH: f64 = 3.0;
+const BUILT_OUTLINE_WIDTH: f64 = 1.5;
+const BUILT_OUTLINE_OPACITY: f64 = 0.08;
+const GRID_COLOR: &str = "#e65100";
+const GRID_WIDTH: f64 = 1.0;
+/// Most grid tiles drawn at once; zoomed out further, the grid asks to zoom in.
+const GRID_LIMIT: usize = 400;
+/// A press and release closer than this share of a tile's height is a click.
+const CLICK_TOLERANCE: f64 = 0.02;
+const TILE_SIZE_KEY: &str = "tile_size";
+const IDLE_STATUS: &str = "Navigate to an area, then click Select Area or 타일 선택";
 
 #[wasm_bindgen]
 extern "C" {
@@ -32,9 +44,12 @@ extern "C" {
     fn map_set_bbox_color(color: &str);
     fn map_set_orm_style(style_name: &str);
     fn map_set_orm_port(port: u16);
+    fn map_on_moveend(callback: &Closure<dyn Fn()>);
+    fn map_get_bounds() -> Vec<f64>;
 }
 
-use crate::geo::{Handle, apply_handle_drag, bbox_geojson, empty_geojson, format_bbox, handles_geojson};
+use crate::geo::{Handle, apply_handle_drag, bbox_geojson, empty_geojson, format_bbox, handles_geojson, rects_geojson};
+use turnout_core::grid::{span, tiles_in, Tile, DEFAULT_SIZE, TILE_SIZES_KM};
 
 // Interaction modes
 #[derive(Clone, Copy, PartialEq)]
@@ -54,6 +69,47 @@ fn clear_bbox_display() {
     map_set_geojson("handles", empty_geojson());
 }
 
+/// Draw the built tracks and the built blueprints' outlines.
+fn load_built() {
+    spawn_local(async move {
+        if let Ok((tracks, outlines)) = crate::tauri::built_geojson().await {
+            map_set_geojson("built", &tracks);
+            map_set_geojson("built-outline", &outlines);
+        }
+    });
+}
+
+/// Draw the grid of `size` tiles over the visible map. Returns false when
+/// there are too many tiles to draw.
+fn draw_grid(size: usize) -> bool {
+    let b = map_get_bounds();
+    let [w, s, e, n] = b[..] else { return false };
+    let tiles = tiles_in(size, (s, w, n, e), GRID_LIMIT);
+    let geojson = tiles.as_ref().map_or_else(|| empty_geojson().to_string(), |t| rects_geojson(t.iter().map(|t| t.bounds())));
+    map_set_geojson("grid", &geojson);
+    tiles.is_some()
+}
+
+/// Add the clicked tile to the tile selection: the first click picks one tile,
+/// later clicks grow the selection to the rectangle of tiles reaching it.
+fn pick_tile(anchor: StoredValue<Option<Tile>>, size: usize, lng: f64, lat: f64) -> (f64, f64, f64, f64) {
+    let tile = Tile::at(size, lat, lng);
+    match anchor.get_value() {
+        Some(first) if first.size == size => span(first, tile),
+        _ => {
+            anchor.set_value(Some(tile));
+            tile.bounds()
+        }
+    }
+}
+
+/// Whether press and release at these points are a click on a tile of `size`.
+fn is_click(size: usize, (lng0, lat0): (f64, f64), (lng1, lat1): (f64, f64)) -> bool {
+    let (s, _, n, _) = Tile::at(size, lat0, lng0).bounds();
+    let tolerance = (n - s) * CLICK_TOLERANCE;
+    (lng1 - lng0).abs() < tolerance && (lat1 - lat0).abs() < tolerance
+}
+
 #[component]
 pub fn Map(
     set_available_types: WriteSignal<Vec<String>>,
@@ -69,7 +125,15 @@ pub fn Map(
 ) -> impl IntoView {
     let map_ref = create_node_ref::<html::Div>();
     let (bbox, set_bbox) = create_signal::<Option<(f64, f64, f64, f64)>>(None);
-    let (status, set_status) = create_signal(String::from("Navigate to an area, then click Select Area"));
+    let (status, set_status) = create_signal(String::from(IDLE_STATUS));
+    let (tile_size, set_tile_size) = create_signal(crate::utils::load_usize(TILE_SIZE_KEY, DEFAULT_SIZE).min(TILE_SIZES_KM.len() - 1));
+    let (tile_mode, set_tile_mode) = create_signal(false);
+    let (tile_picked, set_tile_picked) = create_signal(false);
+    let tile_anchor = store_value::<Option<Tile>>(None);
+    let press = store_value::<Option<(f64, f64)>>(None);
+    // Tiles are always cut at their edges, so neighbouring tiles meet exactly.
+    let clip_active = create_memo(move |_| clip_to_selection.get() || tile_picked.get());
+    create_effect(move |_| crate::utils::save_usize(TILE_SIZE_KEY, tile_size.get()));
     let (over_limit, set_over_limit) = create_signal(false);
 
     // Reactively update bbox color when over_limit changes
@@ -104,7 +168,15 @@ pub fn Map(
         map_init(element);
 
         let on_load = Closure::new(move || {
+            map_add_geojson_source("built-outline");
+            map_add_fill_layer("built-outline-fill", "built-outline", BUILT_COLOR, BUILT_OUTLINE_OPACITY);
+            map_add_line_layer("built-outline-line", "built-outline", BUILT_COLOR, BUILT_OUTLINE_WIDTH);
+            map_add_geojson_source("built");
+            map_add_line_layer("built-tracks", "built", BUILT_COLOR, BUILT_TRACK_WIDTH);
+            load_built();
             map_add_preview_layer();
+            map_add_geojson_source("grid");
+            map_add_line_layer("grid-lines", "grid", GRID_COLOR, GRID_WIDTH);
             map_add_geojson_source("bbox");
             map_add_fill_layer("bbox-fill", "bbox", BBOX_COLOR, 0.15);
             map_add_line_layer("bbox-outline", "bbox", BBOX_COLOR, 2.0);
@@ -140,12 +212,21 @@ pub fn Map(
         map_on_load(&on_load);
         on_load.forget();
 
+        let on_moveend = Closure::new(move || {
+            if tile_mode.get_untracked() && !draw_grid(tile_size.get_untracked()) {
+                set_status.set("타일이 너무 많아요 — 지도를 확대하세요".into());
+            }
+        });
+        map_on_moveend(&on_moveend);
+        on_moveend.forget();
+
         let on_mousedown = Closure::new(move |lng: f64, lat: f64| {
             match mode.get_value() {
                 Mode::Drawing => {
                     draw_start.set_value(Some((lng, lat)));
                 }
                 Mode::Idle => {
+                    press.set_value(Some((lng, lat)));
                     // Check if clicking on a handle
                     let hit = map_query_features(lng, lat, "handles-layer");
                     if let Some(handle_str) = hit.as_string()
@@ -216,11 +297,23 @@ pub fn Map(
                     mode.set_value(Mode::Idle);
                     map_set_cursor("");
                     map_set_drag_pan(true);
+                    // A resized selection no longer follows the tile edges.
+                    set_tile_picked.set(false);
+                    tile_anchor.set_value(None);
                     set_bbox.set(Some(new_bbox));
                     update_bbox_display(new_bbox.0, new_bbox.1, new_bbox.2, new_bbox.3);
                     set_status.set(format_bbox(new_bbox.0, new_bbox.1, new_bbox.2, new_bbox.3));
                 }
-                Mode::Idle => {}
+                Mode::Idle => {
+                    let size = tile_size.get_untracked();
+                    let Some(start) = press.get_value() else { return };
+                    if !tile_mode.get_untracked() || !is_click(size, start, (lng, lat)) { return; }
+                    let (s, w, n, e) = pick_tile(tile_anchor, size, lng, lat);
+                    set_tile_picked.set(true);
+                    set_bbox.set(Some((s, w, n, e)));
+                    update_bbox_display(s, w, n, e);
+                    set_status.set(format!("{} — 옆 타일을 누르면 넓어집니다", format_bbox(s, w, n, e)));
+                }
             }
         });
         map_on_mouseup(&on_mouseup);
@@ -270,7 +363,7 @@ pub fn Map(
                         let stats = analyze_overpass_json(&json, &enabled);
                         set_available_types.set(stats.railway_types);
                         set_has_selection.set(true);
-                        let clip = if clip_to_selection.get_untracked() { Some((s, w, n, e)) } else { None };
+                        let clip = if clip_active.get_untracked() { Some((s, w, n, e)) } else { None };
                         let geojson = osm_json_to_geojson(&json, &enabled, clip);
                         map_set_geojson("preview", &geojson);
                         cached_json.set_value(Some(json.clone()));
@@ -284,7 +377,7 @@ pub fn Map(
                             ));
                         } else {
                             set_status.set(format!("{} ways — counting nodes...", stats.way_count));
-                            let clip_bbox = if clip_to_selection.get_untracked() { Some((s, w, n, e)) } else { None };
+                            let clip_bbox = if clip_active.get_untracked() { Some((s, w, n, e)) } else { None };
                             let tangent = tangent_mode.get_untracked();
                             match crate::tauri::count_track_nodes(&json, &enabled, clip_bbox, tangent).await {
                                 Ok(exact) => {
@@ -325,7 +418,7 @@ pub fn Map(
     // Re-filter preview when enabled types or clip setting change
     create_effect(move |_| {
         let enabled = enabled_types.get();
-        let clip_on = clip_to_selection.get();
+        let clip_on = clip_active.get();
         if let Some(json) = cached_json.get_value() {
             let clip = if clip_on { cached_bbox.get_value() } else { None };
             let geojson = osm_json_to_geojson(&json, &enabled, clip);
@@ -333,7 +426,39 @@ pub fn Map(
         }
     });
 
+    let leave_tile_mode = move || {
+        set_tile_mode.set(false);
+        set_tile_picked.set(false);
+        tile_anchor.set_value(None);
+        map_set_geojson("grid", empty_geojson());
+    };
+
+    let on_select_tile = move |_| {
+        leave_tile_mode();
+        clear_bbox_display();
+        set_bbox.set(None);
+        set_tile_mode.set(true);
+        mode.set_value(Mode::Idle);
+        set_status.set(if draw_grid(tile_size.get_untracked()) {
+            "타일을 누르세요".into()
+        } else {
+            "타일이 너무 많아요 — 지도를 확대하세요".into()
+        });
+    };
+
+    let on_tile_size = move |ev: leptos::ev::Event| {
+        let Ok(size) = leptos::event_target_value(&ev).parse::<usize>() else { return };
+        set_tile_size.set(size);
+        tile_anchor.set_value(None);
+        if !draw_grid(size) {
+            set_status.set("타일이 너무 많아요 — 지도를 확대하세요".into());
+        }
+    };
+
+    crate::tauri::listen_to_events(&["built-changed"], move |_| load_built());
+
     let on_select_area = move |_| {
+        leave_tile_mode();
         set_status.set("Click and drag to draw a rectangle...".into());
         set_bbox.set(None);
         clear_bbox_display();
@@ -352,8 +477,9 @@ pub fn Map(
         set_has_selection.set(false);
         set_available_types.set(vec![]);
         mode.set_value(Mode::Idle);
+        leave_tile_mode();
         map_set_rotate(true);
-        set_status.set("Navigate to an area, then click Select Area".into());
+        set_status.set(IDLE_STATUS.into());
     };
 
     let (show_tile_download, set_show_tile_download) = create_signal(false);
@@ -375,7 +501,7 @@ pub fn Map(
         let cached = cached_json.get_value();
         let types = enabled_types.get_untracked();
         let speed = apply_speed_limits.get_untracked();
-        let clip = clip_to_selection.get_untracked();
+        let clip = clip_active.get_untracked();
         let tangent = tangent_mode.get_untracked();
         let extras = ImportExtras {
             create_stations: create_stations.get_untracked(),
@@ -400,6 +526,14 @@ pub fn Map(
                 <span id="map-status" class:error=move || over_limit.get()>{status}</span>
                 <Show when=move || bbox.get().is_none()>
                     <button on:click=on_select_area>"Select Area"</button>
+                </Show>
+                <button class:active=move || tile_mode.get() on:click=on_select_tile title="정해진 격자 타일로 고르기: 타일을 누르고, 옆 타일을 누르면 넓어집니다">"타일 선택"</button>
+                <Show when=move || tile_mode.get()>
+                    <select id="tile-size" title="타일 크기" on:change=on_tile_size>
+                        {TILE_SIZES_KM.iter().enumerate().map(|(i, km)| view! {
+                            <option value=i.to_string() selected=move || tile_size.get() == i>{format!("{km} km")}</option>
+                        }).collect_view()}
+                    </select>
                 </Show>
                 <Show when=move || bbox.get().is_some()>
                     <button class="primary" on:click=on_import_click disabled=move || over_limit.get() || cached_json.get_value().is_none()>"Import Tracks"</button>

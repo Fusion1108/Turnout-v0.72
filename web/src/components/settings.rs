@@ -46,10 +46,10 @@ pub fn Settings(
                     <span class="label">"신호 자동 배치"</span>
                 </li>
                 <li on:click=move |_| set_join_blueprints.update(|v| *v = !*v)
-                    title="Leave out tracks your blueprints in the mods folder already cover, so this one starts where they end"
+                    title="건설 완료로 표시한 블루프린트에 이미 있는 선로를 빼고, 그 끝에서 이어지게 만듭니다"
                 >
                     <i class=move || if join_blueprints.get() { "fa-solid fa-square-check" } else { "fa-regular fa-square" }></i>
-                    <span class="label">"기존 블루프린트와 잇기"</span>
+                    <span class="label">"건설 완료 부분 빼기"</span>
                 </li>
             </ul>
             <nav class="mode-switch"

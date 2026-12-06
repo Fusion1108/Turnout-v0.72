@@ -125,6 +125,22 @@ body {
     }
 }
 
+#map-controls {
+    button.active {
+        background: var(--color-accent);
+        color: var(--color-bg-primary);
+    }
+
+    #tile-size {
+        padding: 2px var(--spacing-xs);
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-md);
+        background: var(--color-bg-primary);
+        color: var(--color-text-primary);
+        font-size: var(--font-size-sm);
+    }
+}
+
 // ══════════════════════════════════════════════════════════════════════
 // Search
 // ══════════════════════════════════════════════════════════════════════
@@ -1276,6 +1292,65 @@ button {
 
         &.danger:hover {
             color: var(--color-danger);
+        }
+    }
+}
+
+#blueprint-drawer {
+    .built-toggle.active {
+        color: var(--color-success);
+    }
+
+    #built-list {
+        padding: var(--spacing-sm) var(--spacing-md);
+        border-bottom: 1px solid var(--color-border);
+
+        header {
+            padding: 0;
+            border: none;
+        }
+
+        h4 {
+            margin: 0;
+            font-size: var(--font-size-sm);
+            color: var(--color-text-primary);
+        }
+
+        .add-built {
+            font-size: var(--font-size-sm);
+            color: var(--color-accent);
+            cursor: pointer;
+
+            input { display: none; }
+        }
+
+        .hint {
+            margin: var(--spacing-xs) 0 0;
+            font-size: 0.7rem;
+            color: var(--color-text-muted);
+        }
+
+        ul {
+            list-style: none;
+            padding: 0;
+            margin: var(--spacing-xs) 0 0;
+            max-height: 120px;
+            overflow-y: auto;
+        }
+
+        li {
+            display: flex;
+            align-items: center;
+            gap: var(--spacing-xs);
+            font-size: var(--font-size-sm);
+            color: var(--color-text-secondary);
+
+            span {
+                flex: 1;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
         }
     }
 }
