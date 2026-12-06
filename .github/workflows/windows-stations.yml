@@ -104,17 +104,23 @@ jobs:
         shell: bash
         run: |
           cargo build -q -p turnout-cli --bin overpass_query
-          servers=(https://overpass-api.de/api/interpreter https://overpass.kumi.systems/api/interpreter https://overpass.private.coffee/api/interpreter)
           tile=49.94632979704539,8.40723571750732,50.3056559106932,8.967718098674474
-          # Every server on one busy part (north Frankfurt), with the head of each answer.
-          part=$(target/debug/overpass_query parts "$tile" | sed -n 10p)
-          for server in "${servers[@]}"; do
-            start=$(date +%s)
-            code=$(curl -sS -m 200 --connect-timeout 20 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$(target/debug/overpass_query 60 "$part")" "$server" -o part.json -w '%{http_code}' || true)
-            echo "server ${server#https://} HTTP $code $(( $(date +%s) - start ))s $(stat -c %s part.json 2>/dev/null || echo 0)B"
-            head -c 900 part.json; echo
-            sleep 10
+          # As the app does: each part retried after 15, 30, 60, 120 s while
+          # the server is busy (the backup servers are left out: they fail fast).
+          total=$(date +%s); n=0; failed=0
+          for part in $(target/debug/overpass_query parts "$tile"); do
+            n=$((n+1)); ok=0
+            for wait in 0 15 30 60 120; do
+              sleep $wait
+              start=$(date +%s)
+              code=$(curl -sS -m 200 --connect-timeout 20 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$(target/debug/overpass_query 60 "$part")" https://overpass-api.de/api/interpreter -o part.json -w '%{http_code}' || true)
+              data=no; head -c 1 part.json | grep -q '{' && ! grep -q '"remark": *"runtime error' part.json && data=yes
+              echo "part $n after ${wait}s wait: HTTP $code $(( $(date +%s) - start ))s $(stat -c %s part.json 2>/dev/null || echo 0)B data=$data"
+              [ "$code" = "200" ] && [ "$data" = yes ] && { ok=1; break; }
+            done
+            [ $ok = 1 ] || failed=$((failed+1))
           done
+          echo "tile: $n parts, $failed failed, $(( $(date +%s) - total ))s"
 
   build:
     # Only a build that passed the Frankfurt check is published.

@@ -10,8 +10,10 @@ type Bbox = (f64, f64, f64, f64);
 /// Times a part may be quartered (2 → a 10 km part down to 2.5 km).
 const MAX_SPLIT_DEPTH: u32 = 2;
 /// Pauses in a row for a busy server before giving up.
-const MAX_BUSY_WAITS: u32 = 3;
-const BUSY_WAIT_SECS: i32 = 30;
+const MAX_BUSY_WAITS: u32 = 4;
+/// The first pause; each next one is twice as long (15, 30, 60, 120 s), as
+/// the servers ask of a client they turn away.
+const FIRST_BUSY_WAIT_SECS: i32 = 15;
 const BUSY_MARK: &str = "busy";
 const BUSY_MESSAGE: &str = "Overpass 서버가 붐빕니다 — 1–2분 뒤에 다시 시도하세요";
 const TOO_LARGE_MESSAGE: &str = "영역이 너무 커서 서버가 처리하지 못했습니다 — 더 작은 타일이나 영역을 고르세요";
@@ -46,10 +48,11 @@ pub async fn fetch_area(bbox: Bbox, status: WriteSignal<String>) -> Result<Strin
 
 /// Pause before asking a busy server again, keeping the parts already fetched.
 async fn wait_for_server(attempt: u32, done: usize, status: WriteSignal<String>) {
+    let secs = FIRST_BUSY_WAIT_SECS << (attempt - 1);
     status.set(format!(
-        "서버가 붐벼서 {BUSY_WAIT_SECS}초 뒤 다시 시도합니다 ({attempt}/{MAX_BUSY_WAITS}, 받은 조각 {done}개는 그대로 둡니다)"
+        "서버가 붐벼서 {secs}초 뒤 다시 시도합니다 ({attempt}/{MAX_BUSY_WAITS}, 받은 조각 {done}개는 그대로 둡니다)"
     ));
-    crate::utils::sleep_ms(BUSY_WAIT_SECS * 1000).await;
+    crate::utils::sleep_ms(secs * 1000).await;
 }
 
 fn explain(error: &str) -> String {
