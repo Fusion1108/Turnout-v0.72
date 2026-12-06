@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use crate::error::{CoreError, Result};
+use crate::grid::km_per_degree;
 
 use super::features::MODE_KEYS;
 
@@ -33,6 +34,25 @@ pub fn overpass_query(timeout: u32, (s, w, n, e): (f64, f64, f64, f64)) -> Strin
          rel(bw.rail)[\"public_transport\"~\"^(stop_area|platform)$\"];\
          );(._;>;);out body;"
     )
+}
+
+/// Largest side of one Overpass query, kilometers: a bigger area is fetched in
+/// parts from the start, as one big query tends to fail on a busy server.
+pub const MAX_PART_KM: f64 = 10.0;
+/// Rounding slack, so an area of exactly `MAX_PART_KM` is not cut in two.
+const PART_SLACK: f64 = 1e-6;
+
+/// `(south, west, north, east)` cut into a grid of equal parts no more than
+/// [`MAX_PART_KM`] a side on the ground.
+#[must_use]
+pub fn parts((s, w, n, e): (f64, f64, f64, f64)) -> Vec<(f64, f64, f64, f64)> {
+    let height = (n - s) * km_per_degree();
+    let width = (e - w) * km_per_degree() * f64::midpoint(s, n).to_radians().cos();
+    let count = |km: f64| (km / MAX_PART_KM - PART_SLACK).ceil().max(1.0) as usize;
+    let (rows, cols) = (count(height), count(width));
+    let lat = |r: usize| s + (n - s) * r as f64 / rows as f64;
+    let lon = |c: usize| w + (e - w) * c as f64 / cols as f64;
+    (0..rows).flat_map(|r| (0..cols).map(move |c| (lat(r), lon(c), lat(r + 1), lon(c + 1)))).collect()
 }
 
 /// The four quarters of `(south, west, north, east)`.
@@ -82,6 +102,19 @@ mod tests {
         assert!(q.contains("[~\"^(tram|subway|light_rail|monorail|train)$\"~\"^yes$\"]"));
         assert!(q.contains("rel(bn.rail)[\"public_transport\"~\"^(stop_area|platform)$\"];"));
         assert!(!q.contains("relation[\"public_transport\"~\"^(stop_area|platform)$\"](50"), "stop areas only through rail members");
+    }
+
+    #[test]
+    fn big_areas_are_cut_into_parts_of_at_most_ten_km() {
+        let tile = crate::grid::Tile::at(4, 50.11, 8.68).bounds();
+        let cut = parts(tile);
+        assert_eq!(cut.len(), 16, "a 40 km tile is 4 × 4 parts");
+        assert_eq!(cut[0].0, tile.0);
+        assert_eq!(cut[0].1, tile.1);
+        assert_eq!(cut[15].2, tile.2);
+        assert_eq!(cut[15].3, tile.3);
+        let small = (50.10, 8.66, 50.12, 8.70);
+        assert_eq!(parts(small), vec![small]);
     }
 
     #[test]

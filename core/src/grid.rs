@@ -23,7 +23,8 @@ pub struct Tile {
     pub col: i64,
 }
 
-fn km_per_degree() -> f64 {
+/// Ground kilometers per degree of latitude.
+pub(crate) fn km_per_degree() -> f64 {
     EARTH_RADIUS * std::f64::consts::PI / 180.0 / 1000.0
 }
 

@@ -8,10 +8,12 @@ const BBOX_COLOR: &str = "#4a9eff";
 const BBOX_ERROR_COLOR: &str = "#d32f2f";
 const HANDLE_COLOR: &str = "#4a9eff";
 const HANDLE_RADIUS: f64 = 6.0;
-const BUILT_COLOR: &str = "#7a7a7a";
-const BUILT_TRACK_WIDTH: f64 = 3.0;
-const BUILT_OUTLINE_WIDTH: f64 = 1.5;
-const BUILT_OUTLINE_OPACITY: f64 = 0.08;
+/// Purple: the gray base map hides gray, and the preview, selection and grid
+/// are blue and orange.
+const BUILT_COLOR: &str = "#8e24aa";
+const BUILT_TRACK_WIDTH: f64 = 4.0;
+const BUILT_OUTLINE_WIDTH: f64 = 2.0;
+const BUILT_OUTLINE_OPACITY: f64 = 0.15;
 const GRID_COLOR: &str = "#e65100";
 const GRID_WIDTH: f64 = 1.0;
 /// Most grid tiles drawn at once; zoomed out further, the grid asks to zoom in.

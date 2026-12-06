@@ -48,7 +48,7 @@ pub fn BuiltList(built: ReadSignal<Vec<String>>, set_error: WriteSignal<Option<S
                 </label>
             </header>
             <Show when=move || built.get().is_empty()>
-                <p class="hint">"다 지은 블루프린트를 표시하면 지도에 회색으로 보이고, 새로 가져올 때 그 선로는 빠집니다."</p>
+                <p class="hint">"다 지은 블루프린트를 표시하면 지도에 보라색으로 보이고, 새로 가져올 때 그 선로는 빠집니다."</p>
             </Show>
             <ul>
                 {move || built.get().into_iter().map(|name| {

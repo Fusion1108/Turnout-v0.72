@@ -1,31 +1,55 @@
-//! Fetching an area's railway data from Overpass: an area too heavy for one
-//! query is fetched again in quarters, and the parts are put back together.
+//! Fetching an area's railway data from Overpass: a big area is fetched in
+//! parts, a part too heavy for one query again in quarters, a part refused by
+//! a busy server again after a pause, and the parts are put back together.
 
 use leptos::{SignalSet, WriteSignal};
-use turnout_core::import::{is_too_heavy, merge_overpass_json, overpass_query, quarters};
+use turnout_core::import::{is_too_heavy, merge_overpass_json, overpass_query, parts, quarters};
 
-/// Times an area may be quartered (2 → up to 16 parts).
+type Bbox = (f64, f64, f64, f64);
+
+/// Times a part may be quartered (2 → a 10 km part down to 2.5 km).
 const MAX_SPLIT_DEPTH: u32 = 2;
+/// Pauses in a row for a busy server before giving up.
+const MAX_BUSY_WAITS: u32 = 3;
+const BUSY_WAIT_SECS: i32 = 30;
 const BUSY_MARK: &str = "busy";
 const BUSY_MESSAGE: &str = "Overpass 서버가 붐빕니다 — 1–2분 뒤에 다시 시도하세요";
 const TOO_LARGE_MESSAGE: &str = "영역이 너무 커서 서버가 처리하지 못했습니다 — 더 작은 타일이나 영역을 고르세요";
 
 /// The Overpass data of `(south, west, north, east)`, reporting progress on `status`.
-pub async fn fetch_area(bbox: (f64, f64, f64, f64), status: WriteSignal<String>) -> Result<String, String> {
+pub async fn fetch_area(bbox: Bbox, status: WriteSignal<String>) -> Result<String, String> {
     let timeout = crate::components::app_settings::load_settings().await.overpass_timeout;
-    let mut pending = vec![(bbox, 0)];
-    let mut parts = Vec::new();
+    let mut pending: Vec<(Bbox, u32)> = parts(bbox).into_iter().rev().map(|p| (p, 0)).collect();
+    let in_parts = pending.len() > 1;
+    let mut done = Vec::new();
+    let mut busy_waits = 0;
     while let Some((area, depth)) = pending.pop() {
-        if depth > 0 {
-            status.set(format!("영역이 커서 나눠 받는 중... {}개 완료, {}개 남음", parts.len(), pending.len() + 1));
+        if in_parts || depth > 0 {
+            status.set(format!("영역이 커서 나눠 받는 중... {}개 완료, {}개 남음", done.len(), pending.len() + 1));
         }
         match crate::tauri::fetch_overpass(&overpass_query(timeout, area)).await {
-            Ok(json) => parts.push(json),
+            Ok(json) => {
+                done.push(json);
+                busy_waits = 0;
+            }
             Err(e) if is_too_heavy(&e) && depth < MAX_SPLIT_DEPTH => pending.extend(quarters(area).map(|q| (q, depth + 1))),
+            Err(e) if !is_too_heavy(&e) && busy_waits < MAX_BUSY_WAITS => {
+                busy_waits += 1;
+                pending.push((area, depth));
+                wait_for_server(busy_waits, done.len(), status).await;
+            }
             Err(e) => return Err(explain(&e)),
         }
     }
-    merge_overpass_json(&parts).map_err(|e| e.to_string())
+    merge_overpass_json(&done).map_err(|e| e.to_string())
+}
+
+/// Pause before asking a busy server again, keeping the parts already fetched.
+async fn wait_for_server(attempt: u32, done: usize, status: WriteSignal<String>) {
+    status.set(format!(
+        "서버가 붐벼서 {BUSY_WAIT_SECS}초 뒤 다시 시도합니다 ({attempt}/{MAX_BUSY_WAITS}, 받은 조각 {done}개는 그대로 둡니다)"
+    ));
+    crate::utils::sleep_ms(BUSY_WAIT_SECS * 1000).await;
 }
 
 fn explain(error: &str) -> String {
