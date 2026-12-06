@@ -17,7 +17,7 @@ use super::features::{parse_features, Features};
 use super::network::Network;
 use super::platforms::{find_stretches, Stretch};
 use super::settings::{DowngradeReport, ImportExtras, ImportReport, RequiredMod, TrackSource};
-use super::signals::{place_signals, PATH_SIGNAL_LABEL};
+use super::signals::{place_signals, SIGNAL_LABEL};
 use super::stations::{build_stations, TrackIndex};
 use super::RouteData;
 
@@ -106,7 +106,7 @@ impl<'a> Planner<'a> {
         if self.extras.place_signals {
             parts.signals = place_signals(&self.net, tracks, &offsets, &self.stretches, &self.features, &self.extras.settings);
             report.signal_count = parts.signals.len();
-            report.signal_kind = PATH_SIGNAL_LABEL.to_string();
+            report.signal_kind = SIGNAL_LABEL.to_string();
         }
         Ok((parts, report))
     }

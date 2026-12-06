@@ -2,7 +2,7 @@
 //! the OSM import.
 
 use leptos::{component, view, IntoView, ReadSignal, WriteSignal, SignalGet, SignalUpdate, CollectView, event_target_value, event_target_checked};
-use turnout_core::import::{StationImportSettings, TrackSource, TRACKPACK_SPEEDS_KMH};
+use turnout_core::import::{PlatformLengths, StationImportSettings, TrackSource, TRACKPACK_SPEEDS_KMH};
 
 type Settings = StationImportSettings;
 /// A labelled settings field: its label, getter and setter.
@@ -17,10 +17,10 @@ const TRACK_SPEED_FIELDS: &[Field<u32>] = &[
 ];
 
 const PLATFORM_LENGTH_FIELDS: &[Field<f64>] = &[
-    ("트램", |s| s.tram_platform_m, |s, v| s.tram_platform_m = v),
-    ("지하철·경전철", |s| s.metro_platform_m, |s, v| s.metro_platform_m = v),
-    ("일반 철도", |s| s.rail_platform_m, |s, v| s.rail_platform_m = v),
-    ("고속철도", |s| s.highspeed_platform_m, |s, v| s.highspeed_platform_m = v),
+    ("트램", |s| s.tram_platform_length_m, |s, v| s.tram_platform_length_m = v),
+    ("지하철·경전철", |s| s.metro_platform_length_m, |s, v| s.metro_platform_length_m = v),
+    ("일반 철도", |s| s.rail_platform_length_m, |s, v| s.rail_platform_length_m = v),
+    ("고속철도", |s| s.highspeed_platform_length_m, |s, v| s.highspeed_platform_length_m = v),
 ];
 
 const SIGNAL_SPACING_FIELDS: &[Field<f64>] = &[
@@ -35,6 +35,11 @@ const FLAG_FIELDS: &[Field<bool>] = &[
     ("OSM 신호 위치 따르기", |s| s.follow_osm_signals, |s, v| s.follow_osm_signals = v),
     ("좌측 통행 (영국·일본 등)", |s| s.left_hand_traffic, |s, v| s.left_hand_traffic = v),
 ];
+
+const UNIFORM_LENGTH_FIELD: Field<bool> =
+    ("모든 승강장을 이 길이로 통일", |s| s.platform_lengths == PlatformLengths::Uniform, |s, v| {
+        s.platform_lengths = if v { PlatformLengths::Uniform } else { PlatformLengths::Mapped };
+    });
 
 const TRACK_SOURCES: &[(TrackSource, &str)] = &[
     (TrackSource::Trackpack, "Trackpack: Rail 모드"),
@@ -123,8 +128,10 @@ pub fn StationImportOptions(settings: ReadSignal<Settings>, set_settings: WriteS
             {TRACK_SPEED_FIELDS.iter().map(|&f| speed_row(f, settings, set_settings)).collect_view()}
             <p class="hint">"OSM 제한속도가 있으면 이 속도를 넘지 않게 적용합니다. 220 km/h 이상 트랙은 평면 교차 구간에서 \"평면 교차 구간\" 속도로 바뀝니다."</p>
 
-            <h4>"승강장 기본 길이 (정차 위치만 있을 때)"</h4>
+            <h4>"승강장 길이"</h4>
             {PLATFORM_LENGTH_FIELDS.iter().map(|&f| number_row(f, "m", LENGTH_RANGE, settings, set_settings)).collect_view()}
+            {flag_row(UNIFORM_LENGTH_FIELD, settings, set_settings)}
+            <p class="hint">"통일을 끄면 OSM 승강장 길이를 따르고, 정차 위치만 있는 역에만 이 길이를 씁니다. 통일해도 선로 분기 전까지만 늘어납니다."</p>
 
             <h4>"역 묶기와 이름"</h4>
             {number_row(("같은 이름 승강장 묶기 거리", |s| s.station_merge_distance_m, |s, v| s.station_merge_distance_m = v), "m", MERGE_RANGE, settings, set_settings)}

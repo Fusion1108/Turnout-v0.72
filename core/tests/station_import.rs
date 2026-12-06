@@ -5,9 +5,9 @@
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
-use turnout_core::import::{import_orm, ImportExtras, ImportOutput, StationImportSettings, TrackSource};
+use turnout_core::import::{import_orm, ImportExtras, ImportOutput, PlatformLengths, StationImportSettings, TrackSource};
 use turnout_core::nrc1::NrclipFile;
-use turnout_core::types::Clip;
+use turnout_core::types::{Clip, Track};
 
 const LAT0: f64 = 50.1;
 const LON0: f64 = 8.6;
@@ -77,7 +77,9 @@ fn full() -> ImportExtras {
 
 #[test]
 fn island_platform_becomes_one_station_with_two_platforms() {
-    let (out, clip) = import(&double_track_station(), &full());
+    let mut extras = full();
+    extras.settings.platform_lengths = PlatformLengths::Mapped;
+    let (out, clip) = import(&double_track_station(), &extras);
     let rail = clip.station_groups.iter().find(|s| s.name.starts_with("테스트역2")).expect("rail station");
     assert_eq!(rail.name, "테스트역2 (Test Station 2)");
 
@@ -107,8 +109,18 @@ fn tram_stop_position_gets_default_length_platform() {
     let tram = out.report.stations.iter().find(|s| s.name == "Hauptwache").expect("tram station");
     assert_eq!(tram.methods, vec![4]);
     assert!(tram.default_length);
-    assert!((tram.lengths_m[0] - 45.0).abs() < 1.0);
+    assert!((tram.lengths_m[0] - 62.0).abs() < 1.0);
     assert!(clip.station_groups.iter().any(|s| s.name == "Hauptwache"));
+}
+
+#[test]
+fn platforms_take_the_uniform_length_of_their_category() {
+    let (out, _) = import(&double_track_station(), &full());
+    let rail = out.report.stations.iter().find(|s| s.name.starts_with("테스트역2")).expect("rail station");
+    assert_eq!(rail.platforms, 2);
+    for len in &rail.lengths_m {
+        assert!((len - 362.0).abs() < 1.0, "rail platform length {len}");
+    }
 }
 
 #[test]
@@ -142,31 +154,98 @@ fn vanilla_fallback_uses_the_games_own_track_ids() {
     assert!(out.report.downgrades.is_empty());
 }
 
+/// The `x` of a point `t` along a track node's segment (its next node, or its
+/// previous one at the end of the chain, as the game measures it).
+fn x_at(clip: &Clip, track_id: i64, t: f64) -> f64 {
+    let node = |id: i64| clip.tracks.iter().find(|n| n.node_id == id);
+    let Some(tr) = node(track_id) else { return f64::NAN };
+    match (node(tr.next_node), node(tr.prev_node)) {
+        (Some(next), _) => tr.x + t * (next.x - tr.x),
+        (None, Some(prev)) => prev.x + t * (tr.x - prev.x),
+        (None, None) => tr.x,
+    }
+}
+
+/// Direction (+1 east, -1 west) of the track node chain a signal sits on.
+fn chain_east(clip: &Clip, track_id: i64) -> f64 {
+    (x_at(clip, track_id, 1.0) - x_at(clip, track_id, 0.0)).signum()
+}
+
+type Rail<'a> = &'a dyn Fn(&Track) -> bool;
+
+/// The line `y = a + b x` fitted through the rail track nodes, which runs
+/// between the two tracks of a double track (the sample's tracks are oblique).
+fn centre_line(clip: &Clip, rail: Rail) -> (f64, f64) {
+    let pts: Vec<(f64, f64)> = clip.tracks.iter().filter(|t| rail(t)).map(|t| (t.x, t.y)).collect();
+    let n = pts.len() as f64;
+    let (mx, my) = (pts.iter().map(|p| p.0).sum::<f64>() / n, pts.iter().map(|p| p.1).sum::<f64>() / n);
+    let sxy: f64 = pts.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum();
+    let sxx: f64 = pts.iter().map(|p| (p.0 - mx).powi(2)).sum();
+    let b = sxy / sxx;
+    (my - b * mx, b)
+}
+
+/// Rail signals on the north or south track, with their `x` and the heading
+/// (+1 east, -1 west) of the trains that read them: the game's `dir_a` is the
+/// way a signal faces, against the trains it governs.
+fn signals_by_track(clip: &Clip, rail: Rail, north: bool) -> Vec<(i32, f64, f64)> {
+    let (a, b) = centre_line(clip, rail);
+    clip.signals.iter().filter_map(|s| {
+        let t = clip.tracks.iter().find(|t| t.node_id == s.pos_track_id)?;
+        (rail(t) && (t.y > a + b * t.x) == north).then(|| {
+            let reads = -f64::from(s.dir_a.unwrap_or(0)) * chain_east(clip, s.pos_track_id);
+            (s.kind, x_at(clip, s.pos_track_id, s.pos_t), reads)
+        })
+    }).collect()
+}
+
+/// Headings (north track, south track) of the trains that one-way signals stop.
+fn one_way_headings(clip: &Clip, rail: Rail) -> (HashSet<i64>, HashSet<i64>) {
+    let headings = |north| signals_by_track(clip, rail, north).into_iter()
+        .filter(|(kind, _, _)| *kind == ONE_WAY_KIND).map(|(_, _, h)| h as i64).collect();
+    (headings(true), headings(false))
+}
+
+const PATH_KIND: i32 = 4;
+const ONE_WAY_KIND: i32 = 0;
+
 #[test]
-fn double_track_signals_run_one_way_per_track() {
-    let (out, clip) = import(&double_track_station(), &full());
+fn signals_follow_the_sample_double_track_station() {
+    let mut extras = full();
+    extras.settings.rail_signal_spacing_m = 300.0;
+    let (out, clip) = import(&double_track_station(), &extras);
     assert_eq!(out.report.signal_count, clip.signals.len());
-    assert!(!clip.signals.is_empty());
     for s in &clip.signals {
-        assert_eq!(s.kind, 4, "path signal");
+        assert!([PATH_KIND, ONE_WAY_KIND].contains(&s.kind), "path or one-way signal");
+        assert_eq!(s.side, 1, "posts stand where the sample station has them");
         let t = clip.tracks.iter().find(|t| t.node_id == s.pos_track_id).expect("signal on a track");
         assert!(t.signal_ids.as_ref().is_some_and(|ids| ids.contains(&s.id)));
         assert!((0.0..=1.0).contains(&s.pos_t));
     }
-    // Rail tracks: each carries one running direction only.
-    let rail_track_dirs = |group: &dyn Fn(f64) -> bool| -> HashSet<i8> {
-        clip.signals.iter().filter_map(|s| {
-            let t = clip.tracks.iter().find(|t| t.node_id == s.pos_track_id)?;
-            (t.track_type != 6 && group(t.y)).then_some(s.dir_a.unwrap_or(0))
-        }).collect()
-    };
-    let rail_ys: Vec<f64> = clip.tracks.iter().filter(|t| t.track_type != 6).map(|t| t.y).collect();
-    let split = (rail_ys.iter().copied().fold(f64::MAX, f64::min) + rail_ys.iter().copied().fold(f64::MIN, f64::max)) / 2.0;
-    let south = rail_track_dirs(&|y| y < split);
-    let north = rail_track_dirs(&|y| y >= split);
-    assert_eq!(south.len(), 1, "south track signals face one way: {south:?}");
-    assert_eq!(north.len(), 1, "north track signals face one way: {north:?}");
-    assert_ne!(south, north, "the two tracks run opposite ways");
+    // One-way signals stop wrong-way trains as in the game's own station:
+    // right-hand running, westbound on the north track.
+    let game = fixture("sample_D_double");
+    let (game_north, game_south) = one_way_headings(&game, &|_| true);
+    assert_eq!((game_north.clone(), game_south.clone()), ([1].into(), [-1].into()), "sample: one-ways stop eastbound north, westbound south");
+    let rail = |t: &Track| t.track_type != 6;
+    assert_eq!(one_way_headings(&clip, &rail), (game_north, game_south));
+
+    let station = clip.station_groups.iter().find(|g| g.name.starts_with("테스트역2")).expect("rail station");
+    // A station lists the track nodes at both ends of each platform.
+    let ends: Vec<f64> = clip.tracks.iter().filter(|t| station.track_ids.contains(&t.node_id)).map(|t| t.x).collect();
+    let (west, east) = (ends.iter().copied().fold(f64::MAX, f64::min), ends.iter().copied().fold(f64::MIN, f64::max));
+    for (north, running) in [(true, -1.0), (false, 1.0)] {
+        let sigs = signals_by_track(&clip, &rail, north);
+        // Line signals away from the station are read by trains on their own side.
+        let line: Vec<_> = sigs.iter().filter(|(k, x, _)| *k == PATH_KIND && (*x < west - 200.0 || *x > east + 200.0)).collect();
+        assert!(!line.is_empty());
+        assert!(line.iter().all(|(_, _, h)| *h == running), "line signals read by {running} trains: {line:?}");
+        // Starting signals at both platform ends, for trains leaving either way.
+        for (end, leaving) in [(west, -1.0), (east, 1.0)] {
+            assert!(sigs.iter().any(|(k, x, h)| *k == PATH_KIND && (x - end).abs() < 3.0 && *h == leaving),
+                "starting signal at x = {end:.0} for trains heading {leaving}: {sigs:?}");
+        }
+    }
 }
 
 #[test]

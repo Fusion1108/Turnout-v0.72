@@ -8,7 +8,7 @@ use super::catalog::{Category, Vertical};
 use super::features::{Features, Modes};
 use super::geometry::{bbox, point_in_ring, point_polyline_dist, Projection};
 use super::network::{Network, RouteInfo};
-use super::settings::StationImportSettings;
+use super::settings::{PlatformLengths, StationImportSettings};
 
 /// Reach from a platform area's outline to the centre of a track it serves (m).
 const AREA_REACH: f64 = 6.0;
@@ -107,7 +107,11 @@ pub(super) fn find_stretches(net: &Network, f: &Features, s: &StationImportSetti
         }
     }
     add_stop_stretches(net, f, s, &mut out);
-    split_at_switches(net, out)
+    let stretches = split_at_switches(net, out);
+    match s.platform_lengths {
+        PlatformLengths::Uniform => uniform_lengths(net, &stretches, s),
+        PlatformLengths::Mapped => stretches,
+    }
 }
 
 fn stretch(net: &Network, run: &Run, source: Source, method: Method) -> Stretch {
@@ -295,7 +299,7 @@ fn add_stop_stretches(net: &Network, f: &Features, s: &StationImportSettings, ou
                 continue;
             }
             let category = route.attrs_at(proj.along).category;
-            let length = stop.length_m.unwrap_or_else(|| s.default_platform_length(category));
+            let length = stop.length_m.unwrap_or_else(|| s.platform_length(category));
             let (start, end) = centred(proj.along, length, route.geom.len());
             if end - start < MIN_PLATFORM { continue; }
             out.push(Stretch {
@@ -354,4 +358,38 @@ fn split_at_switches(net: &Network, stretches: Vec<Stretch>) -> Vec<Stretch> {
         }
         pieces
     }).collect()
+}
+
+/// Every platform at its category's length, centred on the mapped platform
+/// where room allows: it stays clear of switches and route ends, and meets a
+/// neighbouring platform on the same track halfway. Where there is less room,
+/// it takes all there is.
+fn uniform_lengths(net: &Network, stretches: &[Stretch], s: &StationImportSettings) -> Vec<Stretch> {
+    stretches.iter().enumerate().map(|(i, st)| {
+        let (lo, hi) = room(net, stretches, i);
+        let length = s.platform_length(st.category).min(hi - lo);
+        let half = length / 2.0;
+        let centre = ((st.start + st.end) / 2.0).min(hi - half).max(lo + half);
+        Stretch { start: centre - half, end: centre + half, ..st.clone() }
+    }).collect()
+}
+
+/// The free interval around the `i`th stretch along its route, never
+/// narrower than the stretch itself.
+fn room(net: &Network, stretches: &[Stretch], i: usize) -> (f64, f64) {
+    let st = &stretches[i];
+    let route = &net.routes[st.route];
+    let mid = (st.start + st.end) / 2.0;
+    let switches = route.junctions.iter().map(|&j| (j - SWITCH_HALF_GAP, j + SWITCH_HALF_GAP));
+    let neighbours = stretches.iter().enumerate()
+        .filter(|&(j, o)| j != i && o.route == st.route)
+        .map(|(_, o)| {
+            let meet = if o.end <= mid { (o.end + st.start) / 2.0 } else { (st.end + o.start) / 2.0 };
+            (meet - SWITCH_HALF_GAP, meet + SWITCH_HALF_GAP)
+        });
+    let ends = [(f64::MIN, SWITCH_HALF_GAP), (route.geom.len() - SWITCH_HALF_GAP, f64::MAX)];
+    let (lo, hi) = switches.chain(neighbours).chain(ends).fold((f64::MIN, f64::MAX), |(lo, hi), (a, b)| {
+        if (a + b) / 2.0 <= mid { (lo.max(b), hi) } else { (lo, hi.min(a)) }
+    });
+    (lo.min(st.start), hi.max(st.end))
 }

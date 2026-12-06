@@ -17,6 +17,17 @@ pub enum TrackSource {
     Vanilla,
 }
 
+/// How long the created platforms are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlatformLengths {
+    /// Every platform takes its category's length, centred on the mapped one.
+    #[default]
+    Uniform,
+    /// Platforms follow OSM; the category length is used only for stops.
+    Mapped,
+}
+
 /// Persistent settings (the app's settings window).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -30,11 +41,13 @@ pub struct StationImportSettings {
     pub highspeed_track_kmh: u32,
     /// Speed of the kind laid where a high-speed kind would cross another track.
     pub crossing_track_kmh: u32,
-    /// Default platform length (m) when only a stop position is mapped.
-    pub tram_platform_m: f64,
-    pub metro_platform_m: f64,
-    pub rail_platform_m: f64,
-    pub highspeed_platform_m: f64,
+    /// Platform length (m) per category: every platform's length with
+    /// `PlatformLengths::Uniform`, else only where just a stop is mapped.
+    pub tram_platform_length_m: f64,
+    pub metro_platform_length_m: f64,
+    pub rail_platform_length_m: f64,
+    pub highspeed_platform_length_m: f64,
+    pub platform_lengths: PlatformLengths,
     /// Same-name platforms within this distance (m) form one station.
     pub station_merge_distance_m: f64,
     /// Merge same-name stations of different categories into one.
@@ -61,10 +74,11 @@ impl Default for StationImportSettings {
             rail_track_kmh: 250,
             highspeed_track_kmh: 400,
             crossing_track_kmh: 200,
-            tram_platform_m: 45.0,
-            metro_platform_m: 80.0,
-            rail_platform_m: 200.0,
-            highspeed_platform_m: 400.0,
+            tram_platform_length_m: 62.0,
+            metro_platform_length_m: 242.0,
+            rail_platform_length_m: 362.0,
+            highspeed_platform_length_m: 453.0,
+            platform_lengths: PlatformLengths::Uniform,
             station_merge_distance_m: 200.0,
             merge_categories: false,
             station_name_format: "{name} ({name:en})".to_string(),
@@ -90,12 +104,12 @@ impl StationImportSettings {
     }
 
     #[must_use]
-    pub fn default_platform_length(&self, c: Category) -> f64 {
+    pub fn platform_length(&self, c: Category) -> f64 {
         match c {
-            Category::Tram => self.tram_platform_m,
-            Category::Metro => self.metro_platform_m,
-            Category::Rail => self.rail_platform_m,
-            Category::HighSpeed => self.highspeed_platform_m,
+            Category::Tram => self.tram_platform_length_m,
+            Category::Metro => self.metro_platform_length_m,
+            Category::Rail => self.rail_platform_length_m,
+            Category::HighSpeed => self.highspeed_platform_length_m,
         }
     }
 
