@@ -31,29 +31,36 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      # Fresh data from Overpass when a server answers; otherwise the snapshot
+      # in core/tests/fixtures/frankfurt-osm.tar.xz (© OpenStreetMap
+      # contributors, ODbL), so an Overpass outage does not block the build.
+      # mainz is fetched only to inspect its stop names and may be missing.
       - name: Fetch Frankfurt OSM data
         shell: bash
         run: |
-          mkdir -p frankfurt
+          mkdir -p frankfurt snapshot
+          tar xJf core/tests/fixtures/frankfurt-osm.tar.xz -C snapshot
           query() {
             local b="$1"
             echo "[out:json][timeout:170];(way[\"railway\"]($b);node[\"railway\"~\"^(station|halt|tram_stop|stop)\$\"]($b);node[\"public_transport\"~\"^(station|stop_position|platform)\$\"]($b);way[\"public_transport\"=\"platform\"]($b);way[\"highway\"=\"platform\"]($b);relation[\"public_transport\"~\"^(stop_area|platform)\$\"]($b);relation[\"railway\"=\"platform\"]($b););(._;>;);out body;"
           }
           servers=(https://overpass-api.de/api/interpreter https://overpass.kumi.systems/api/interpreter https://overpass.private.coffee/api/interpreter)
-          # mainz: tram stop names, printed with the data for inspection.
           for spec in "tram:50.1050,8.6700,50.1170,8.6900" "hbf:50.1015,8.6520,50.1110,8.6750" "fra:50.0440,8.5550,50.0600,8.5900" "mainz:49.9900,8.2450,50.0080,8.2850"; do
             name=${spec%%:*}; bbox=${spec#*:}
-            # Overpass servers are often busy: retry, rotating through mirrors.
-            for attempt in 1 2 3 4 5 6 7 8 9; do
-              server=${servers[$(( (attempt - 1) % ${#servers[@]} ))]}
-              # A busy server may answer 200 with an error page: keep only JSON data.
-              curl -sS --fail -m 200 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$(query "$bbox")" "$server" -o "frankfurt/$name.json" \
+            # Overpass servers are often busy: rotate through them; a busy one
+            # may answer 200 with an error page, so keep only JSON data.
+            for server in "${servers[@]}" "${servers[@]}"; do
+              curl -sS --fail -m 120 --connect-timeout 20 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$(query "$bbox")" "$server" -o "frankfurt/$name.json" \
                 && head -c 1 "frankfurt/$name.json" | grep -q '{' && grep -q '"elements"' "frankfurt/$name.json" \
                 && ! grep -q '"remark": *"runtime error' "frankfurt/$name.json" && break
               rm -f "frankfurt/$name.json"
-              sleep 45
+              sleep 20
             done
-            ls -l "frankfurt/$name.json"
+            if [ ! -f "frankfurt/$name.json" ] && [ -f "snapshot/$name.json" ]; then
+              echo "::warning::Overpass unavailable for $name: using the saved snapshot"
+              cp "snapshot/$name.json" "frankfurt/$name.json"
+            fi
+            ls -l "frankfurt/$name.json" || true
           done
 
       # The data as gzipped base64 between markers, for debugging from the log.
