@@ -4,6 +4,7 @@ use wasm_bindgen::JsCast;
 
 mod components;
 mod geo;
+mod overpass;
 pub mod tauri;
 mod tiles;
 mod utils;

@@ -353,9 +353,7 @@ pub fn Map(
                     return;
                 }
                 set_status.set("Fetching tracks...".into());
-                let timeout = crate::components::app_settings::load_settings().await.overpass_timeout;
-                let query = overpass_query(timeout, (s, w, n, e));
-                match crate::tauri::fetch_overpass(&query).await {
+                match crate::overpass::fetch_area((s, w, n, e), set_status).await {
                     Ok(json) => {
                         // Discard stale response if a newer fetch was started
                         if fetch_generation.get_value() != fetch_gen { return; }
@@ -402,7 +400,7 @@ pub fn Map(
                         }
                     }
                     Err(err) => {
-                        set_status.set(format!("Fetch failed: {err}"));
+                        set_status.set(format!("받기 실패: {err}"));
                     }
                 }
             });
@@ -588,12 +586,10 @@ async fn do_import(s: f64, w: f64, n: f64, e: f64, name: &str, cached_json: Opti
         cached.to_string()
     } else {
         set_status.set("Fetching railway data...".into());
-        let timeout = crate::components::app_settings::load_settings().await.overpass_timeout;
-        let query = overpass_query(timeout, (s, w, n, e));
-        match crate::tauri::fetch_overpass(&query).await {
+        match crate::overpass::fetch_area((s, w, n, e), set_status).await {
             Ok(j) => j,
             Err(err) => {
-                set_status.set(format!("Fetch failed: {err}"));
+                set_status.set(format!("받기 실패: {err}"));
                 return;
             }
         }
@@ -630,7 +626,7 @@ async fn do_import(s: f64, w: f64, n: f64, e: f64, name: &str, cached_json: Opti
 }
 
 use turnout_core::geojson::{osm_json_to_geojson, analyze_overpass_json, parse_orm_link};
-use turnout_core::import::{overpass_query, ImportExtras, ImportReport};
+use turnout_core::import::{ImportExtras, ImportReport};
 
 /// Listen for `import-progress` events from the backend and update the status bar.
 /// Returns a closure that removes the listener when called.

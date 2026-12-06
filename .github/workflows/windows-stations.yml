@@ -40,18 +40,21 @@ jobs:
         run: |
           mkdir -p frankfurt snapshot
           tar xJf core/tests/fixtures/frankfurt-osm.tar.xz -C snapshot
-          query() {
-            local b="$1"
-            echo "[out:json][timeout:170];(way[\"railway\"]($b);node[\"railway\"~\"^(station|halt|tram_stop|stop)\$\"]($b);node[\"public_transport\"~\"^(station|stop_position|platform)\$\"]($b);way[\"public_transport\"=\"platform\"]($b);way[\"highway\"=\"platform\"]($b);relation[\"public_transport\"~\"^(stop_area|platform)\$\"]($b);relation[\"railway\"=\"platform\"]($b););(._;>;);out body;"
-          }
+          # The app's own query, so CI checks the data the app fetches.
+          cargo build -q -p turnout-cli --bin overpass_query
+          query() { target/debug/overpass_query 170 "$1"; }
           servers=(https://overpass-api.de/api/interpreter https://overpass.kumi.systems/api/interpreter https://overpass.private.coffee/api/interpreter)
           for spec in "tram:50.1050,8.6700,50.1170,8.6900" "hbf:50.1015,8.6520,50.1110,8.6750" "fra:50.0440,8.5550,50.0600,8.5900" "mainz:49.9900,8.2450,50.0080,8.2850"; do
             name=${spec%%:*}; bbox=${spec#*:}
             # Overpass servers are often busy: rotate through them; a busy one
             # may answer 200 with an error page, so keep only JSON data.
             for server in "${servers[@]}" "${servers[@]}"; do
-              curl -sS --fail -m 120 --connect-timeout 20 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$(query "$bbox")" "$server" -o "frankfurt/$name.json" \
-                && head -c 1 "frankfurt/$name.json" | grep -q '{' && grep -q '"elements"' "frankfurt/$name.json" \
+              code=$(curl -sS -m 120 --connect-timeout 20 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$(query "$bbox")" "$server" -o "frankfurt/$name.json" -w '%{http_code}' || true)
+              # 400 is a query the server cannot parse: fail rather than hide it behind the snapshot.
+              if [ "$code" = "400" ]; then
+                echo "::error::Overpass rejected the query"; cat "frankfurt/$name.json"; exit 1
+              fi
+              [ "$code" = "200" ] && head -c 1 "frankfurt/$name.json" | grep -q '{' && grep -q '"elements"' "frankfurt/$name.json" \
                 && ! grep -q '"remark": *"runtime error' "frankfurt/$name.json" && break
               rm -f "frankfurt/$name.json"
               sleep 20

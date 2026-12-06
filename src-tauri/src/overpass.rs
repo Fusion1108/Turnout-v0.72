@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use turnout_core::import::is_too_heavy;
+
 use crate::error::{CommandError, CommandResult};
 use crate::server_core::USER_AGENT;
 
@@ -29,6 +31,8 @@ pub async fn fetch_overpass(query: String) -> CommandResult<String> {
         }
         match fetch_once(&client, url, &query).await {
             Ok(body) => return Ok(body),
+            // Too heavy for any server: the caller fetches the area in parts.
+            Err(e) if is_too_heavy(&e) => return Err(CommandError::Network(format!("Overpass: {e}"))),
             Err(e) => last_error = e,
         }
     }
@@ -50,7 +54,13 @@ async fn fetch_once(client: &reqwest::Client, url: &str, query: &str) -> Result<
         return Err(format!("HTTP {status}"));
     }
     let body = resp.text().await.map_err(|e| format!("read error: {e}"))?;
-    if is_overpass_data(&body) { Ok(body) } else { Err("server error page".into()) }
+    if is_overpass_data(&body) { Ok(body) } else { Err(runtime_error(&body).unwrap_or_else(|| "server error page".into())) }
+}
+
+/// The runtime error a JSON answer reports in its `remark`.
+fn runtime_error(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    value.get("remark")?.as_str().map(str::to_owned)
 }
 
 /// A busy server may answer 200 with an HTML error page, or with JSON whose
@@ -70,5 +80,13 @@ mod tests {
         assert!(!is_overpass_data(r#"{"elements":[],"remark":"runtime error: Query timed out"}"#));
         assert!(!is_overpass_data("{\"elements\": [],\n\"remark\": \"runtime error: out of memory\"}"));
         assert!(is_overpass_data(r#"{"elements":[{"type":"node","tags":{"remark":"old halt"}}]}"#));
+    }
+
+    #[test]
+    fn a_timed_out_query_reports_its_remark() {
+        let body = r#"{"elements":[],"remark":"runtime error: Query timed out in \"query\" at line 1 after 61 seconds."}"#;
+        let error = runtime_error(body).expect("remark");
+        assert!(is_too_heavy(&error), "{error}");
+        assert_eq!(runtime_error("<html>busy</html>"), None);
     }
 }

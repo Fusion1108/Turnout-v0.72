@@ -52,7 +52,7 @@ pub(super) struct Modes {
 }
 
 /// Mode keys and the categories they stand for.
-const MODE_KEYS: [(&str, &[Category]); 5] = [
+pub(super) const MODE_KEYS: [(&str, &[Category]); 5] = [
     ("tram", &[Category::Tram]),
     ("subway", &[Category::Metro]),
     ("light_rail", &[Category::Metro]),
@@ -440,22 +440,4 @@ pub(super) fn centroid(points: &[(f64, f64)]) -> (f64, f64) {
     let n = points.len().max(1) as f64;
     let (sx, sy) = points.iter().fold((0.0, 0.0), |(ax, ay), &(x, y)| (ax + x, ay + y));
     (sx / n, sy / n)
-}
-
-/// Overpass query for the railway ways in a bbox plus the station data
-/// (stops, platforms, platform edges, `stop_area` relations) around them.
-#[must_use]
-pub fn overpass_query(timeout: u32, (s, w, n, e): (f64, f64, f64, f64)) -> String {
-    let b = format!("{s},{w},{n},{e}");
-    format!(
-        "[out:json][timeout:{timeout}];(\
-         way[\"railway\"]({b});\
-         node[\"railway\"~\"^(station|halt|tram_stop|stop)$\"]({b});\
-         node[\"public_transport\"~\"^(station|stop_position|platform)$\"]({b});\
-         way[\"public_transport\"=\"platform\"]({b});\
-         way[\"highway\"=\"platform\"]({b});\
-         relation[\"public_transport\"~\"^(stop_area|platform)$\"]({b});\
-         relation[\"railway\"=\"platform\"]({b});\
-         );(._;>;);out body;"
-    )
 }

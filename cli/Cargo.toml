@@ -41,3 +41,6 @@ path = "src/compare_orm.rs"
 name = "check_coords"
 path = "src/check_coords.rs"
 
+[[bin]]
+name = "overpass_query"
+path = "src/overpass_query.rs"
