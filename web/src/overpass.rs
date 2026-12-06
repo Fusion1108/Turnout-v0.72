@@ -18,27 +18,44 @@ const BUSY_MARK: &str = "busy";
 const BUSY_MESSAGE: &str = "Overpass 서버가 붐빕니다 — 1–2분 뒤에 다시 시도하세요";
 const TOO_LARGE_MESSAGE: &str = "영역이 너무 커서 서버가 처리하지 못했습니다 — 더 작은 타일이나 영역을 고르세요";
 
+/// One area still to fetch: how often it was quartered, and whether it was
+/// already put back once after the server kept refusing it.
+#[derive(Clone, Copy)]
+struct Part {
+    area: Bbox,
+    depth: u32,
+    deferred: bool,
+}
+
 /// The Overpass data of `(south, west, north, east)`, reporting progress on `status`.
 pub async fn fetch_area(bbox: Bbox, status: WriteSignal<String>) -> Result<String, String> {
     let timeout = crate::components::app_settings::load_settings().await.overpass_timeout;
-    let mut pending: Vec<(Bbox, u32)> = parts(bbox).into_iter().rev().map(|p| (p, 0)).collect();
+    let mut pending: Vec<Part> = parts(bbox).into_iter().rev().map(|area| Part { area, depth: 0, deferred: false }).collect();
     let in_parts = pending.len() > 1;
     let mut done = Vec::new();
     let mut busy_waits = 0;
-    while let Some((area, depth)) = pending.pop() {
-        if in_parts || depth > 0 {
+    while let Some(part) = pending.pop() {
+        if in_parts || part.depth > 0 {
             status.set(format!("영역이 커서 나눠 받는 중... {}개 완료, {}개 남음", done.len(), pending.len() + 1));
         }
-        match crate::tauri::fetch_overpass(&overpass_query(timeout, area)).await {
+        match crate::tauri::fetch_overpass(&overpass_query(timeout, part.area)).await {
             Ok(json) => {
                 done.push(json);
                 busy_waits = 0;
             }
-            Err(e) if is_too_heavy(&e) && depth < MAX_SPLIT_DEPTH => pending.extend(quarters(area).map(|q| (q, depth + 1))),
-            Err(e) if !is_too_heavy(&e) && busy_waits < MAX_BUSY_WAITS => {
+            Err(e) if is_too_heavy(&e) && part.depth < MAX_SPLIT_DEPTH => {
+                pending.extend(quarters(part.area).map(|area| Part { area, depth: part.depth + 1, deferred: part.deferred }));
+            }
+            Err(e) if is_too_heavy(&e) => return Err(explain(&e)),
+            Err(_) if busy_waits < MAX_BUSY_WAITS => {
                 busy_waits += 1;
-                pending.push((area, depth));
+                pending.push(part);
                 wait_for_server(busy_waits, done.len(), status).await;
+            }
+            // Still refused: fetch the other parts first and try this one last.
+            Err(_) if !part.deferred && !pending.is_empty() => {
+                busy_waits = 0;
+                pending.insert(0, Part { deferred: true, ..part });
             }
             Err(e) => return Err(explain(&e)),
         }
