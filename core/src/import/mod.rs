@@ -26,6 +26,7 @@ mod platforms;
 mod settings;
 mod signals;
 mod simplify;
+mod spacing;
 mod stations;
 
 use build::{attach_branches, build_track_nodes, serialize_to_nrclip};
@@ -210,6 +211,8 @@ pub fn import_orm(
     extras: &ImportExtras,
     on_progress: &dyn Fn(&str),
 ) -> Result<ImportOutput> {
+    let widened = spacing::widen_parallel_tracks(json, railway_types, extras.settings.track_spacing_factor);
+    let json = widened.as_ref();
     let (mut simplified, route_data, osm) = prepare_routes(json, railway_types, clip_to_bbox, on_progress)?;
     let mut planner = Planner::new(json, railway_types, &route_data, &simplified, extras)?;
     on_progress("Finding platforms...");

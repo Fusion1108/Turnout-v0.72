@@ -5,7 +5,7 @@
 //! The data is fetched by CI (`.github/workflows/windows-stations.yml`) into the
 //! directory named by `TURNOUT_FRANKFURT_OSM` (`tram.json`, `hbf.json`,
 //! `fra.json`), or taken from the snapshot `tests/fixtures/frankfurt-osm.tar.xz`
-//! (© OpenStreetMap contributors, ODbL) when Overpass is down; without it the
+//! (© OpenStreetMap contributors, Open Database License) when Overpass is down; without it the
 //! test has nothing to check and passes. Each generated blueprint is written
 //! next to the data, and a report is printed.
 

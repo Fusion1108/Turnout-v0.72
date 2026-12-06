@@ -187,7 +187,7 @@ fn first_int(value: Option<&str>) -> Option<i32> {
     first.parse::<f64>().ok().map(|v| v.round() as i32)
 }
 
-fn vertical_of(tags: &serde_json::Value) -> Vertical {
+pub(super) fn vertical_of(tags: &serde_json::Value) -> Vertical {
     let value = first_int(tag(tags, "layer")).or_else(|| first_int(tag(tags, "level")));
     let tunnel = matches!(tag(tags, "tunnel"), Some(t) if t != "no")
         || tag(tags, "location") == Some("underground");

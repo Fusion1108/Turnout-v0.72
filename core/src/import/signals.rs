@@ -46,7 +46,8 @@ const MIN_SIGNALLED_ROUTE: f64 = 80.0;
 /// Parallel-track detection.
 const PARALLEL_SAMPLE_STEP: f64 = 50.0;
 const PARALLEL_MIN: f64 = 2.5;
-const PARALLEL_MAX: f64 = 8.0;
+/// Wide enough for OSM double track spread apart by the spacing factor.
+const PARALLEL_MAX: f64 = 10.0;
 const PARALLEL_ALIGNMENT: f64 = 0.95;
 const PARALLEL_SHARE: f64 = 0.5;
 const BOTH_DIRECTIONS: [i8; 2] = [1, -1];

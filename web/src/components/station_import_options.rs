@@ -46,7 +46,11 @@ const TRACK_SOURCES: &[(TrackSource, &str)] = &[
     (TrackSource::Vanilla, "게임 기본 트랙"),
 ];
 
+const TRACK_SPACING_FIELD: Field<f64> =
+    ("평행 선로 간격 배율", |s| s.track_spacing_factor, |s, v| s.track_spacing_factor = v);
+
 const LENGTH_RANGE: (f64, f64) = (10.0, 1000.0);
+const SPACING_FACTOR_RANGE: (f64, f64) = (1.0, 2.0);
 const SPACING_RANGE: (f64, f64) = (100.0, 10_000.0);
 const MERGE_RANGE: (f64, f64) = (10.0, 2000.0);
 
@@ -58,6 +62,7 @@ fn number_row(field: Field<f64>, unit: &'static str, range: (f64, f64), settings
             <span>{label}</span>
             <input
                 type="number"
+                step="any"
                 min=range.0
                 max=range.1
                 prop:value=move || get(&settings.get()).to_string()
@@ -127,6 +132,10 @@ pub fn StationImportOptions(settings: ReadSignal<Settings>, set_settings: WriteS
             <h4>"종류별 트랙 속도 (Trackpack)"</h4>
             {TRACK_SPEED_FIELDS.iter().map(|&f| speed_row(f, settings, set_settings)).collect_view()}
             <p class="hint">"OSM 제한속도가 있으면 이 속도를 넘지 않게 적용합니다. 220 km/h 이상 트랙은 평면 교차 구간에서 \"평면 교차 구간\" 속도로 바뀝니다."</p>
+
+            <h4>"선로 간격"</h4>
+            {number_row(TRACK_SPACING_FIELD, "배", SPACING_FACTOR_RANGE, settings, set_settings)}
+            <p class="hint">"복선 이상으로 나란한 선로 사이를 이 배율만큼 넓힙니다 (4 m → 1.25배면 5 m). 승강장도 함께 움직입니다. 1이면 OSM 그대로이고, 선로 하나는 최대 2 m까지만 옮깁니다."</p>
 
             <h4>"승강장 길이"</h4>
             {PLATFORM_LENGTH_FIELDS.iter().map(|&f| number_row(f, "m", LENGTH_RANGE, settings, set_settings)).collect_view()}

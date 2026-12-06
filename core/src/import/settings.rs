@@ -63,6 +63,8 @@ pub struct StationImportSettings {
     pub follow_osm_signals: bool,
     /// Trains keep left on double track (UK, Japan, ...).
     pub left_hand_traffic: bool,
+    /// Parallel tracks are spread apart by this factor (1 keeps OSM spacing).
+    pub track_spacing_factor: f64,
 }
 
 impl Default for StationImportSettings {
@@ -88,6 +90,7 @@ impl Default for StationImportSettings {
             highspeed_signal_spacing_m: 3000.0,
             follow_osm_signals: false,
             left_hand_traffic: false,
+            track_spacing_factor: 1.25,
         }
     }
 }

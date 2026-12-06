@@ -248,6 +248,23 @@ fn signals_follow_the_sample_double_track_station() {
     }
 }
 
+/// Distance (m) between the two rail tracks of the test station, at its middle.
+fn rail_gap(clip: &Clip) -> f64 {
+    let rail: Vec<&Track> = clip.tracks.iter().filter(|t| t.track_type != 6 && t.x.abs() < 300.0).collect();
+    let ys: Vec<f64> = rail.iter().map(|t| t.y).collect();
+    ys.iter().copied().fold(f64::MIN, f64::max) - ys.iter().copied().fold(f64::MAX, f64::min)
+}
+
+#[test]
+fn double_track_is_spread_apart_by_the_spacing_factor() {
+    let (_, clip) = import(&double_track_station(), &full());
+    assert!((rail_gap(&clip) - 5.0).abs() < 0.1, "4 m OSM double track laid 5 m apart, got {}", rail_gap(&clip));
+    let mut extras = full();
+    extras.settings.track_spacing_factor = 1.0;
+    let (_, clip) = import(&double_track_station(), &extras);
+    assert!((rail_gap(&clip) - 4.0).abs() < 0.1, "factor 1 keeps the OSM spacing, got {}", rail_gap(&clip));
+}
+
 #[test]
 fn written_objects_match_the_games_own_layout() {
     let (_, clip) = import(&double_track_station(), &full());

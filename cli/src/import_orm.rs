@@ -14,6 +14,7 @@ fn main() -> Result<()> {
     // Tracks only, with the game's built-in kinds (stations and signals off).
     let mut extras = ImportExtras::default();
     extras.settings.track_source = TrackSource::Vanilla;
+    extras.settings.track_spacing_factor = 1.0;
 
     let out = turnout_core::import::import_orm(&json, &blueprint_name, &[], true, None, false, &std::collections::HashMap::new(), &extras, &|stage| eprintln!("{stage}"))?;
     let (file_data, node_count) = (out.bytes, out.node_count);
