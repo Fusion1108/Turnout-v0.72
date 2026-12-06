@@ -106,18 +106,14 @@ jobs:
           cargo build -q -p turnout-cli --bin overpass_query
           servers=(https://overpass-api.de/api/interpreter https://overpass.kumi.systems/api/interpreter https://overpass.private.coffee/api/interpreter)
           tile=49.94632979704539,8.40723571750732,50.3056559106932,8.967718098674474
-          n=0
-          for part in $(target/debug/overpass_query parts "$tile"); do
-            n=$((n+1))
-            for attempt in 0 1 2 3 4; do
-              server=${servers[$((attempt % 3))]}
-              start=$(date +%s)
-              code=$(curl -sS -m 200 --connect-timeout 20 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$(target/debug/overpass_query 60 "$part")" "$server" -o part.json -w '%{http_code}' || true)
-              remark=$(grep -o '"remark": *"[^"]*' part.json | head -c 160 || true)
-              echo "part $n $part attempt $attempt ${server#https://} HTTP $code $(( $(date +%s) - start ))s $(stat -c %s part.json 2>/dev/null || echo 0)B $remark"
-              [ "$code" = "200" ] && [ -z "$remark" ] && break
-              sleep $((2 * (attempt + 1)))
-            done
+          # Every server on one busy part (north Frankfurt), with the head of each answer.
+          part=$(target/debug/overpass_query parts "$tile" | sed -n 10p)
+          for server in "${servers[@]}"; do
+            start=$(date +%s)
+            code=$(curl -sS -m 200 --connect-timeout 20 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$(target/debug/overpass_query 60 "$part")" "$server" -o part.json -w '%{http_code}' || true)
+            echo "server ${server#https://} HTTP $code $(( $(date +%s) - start ))s $(stat -c %s part.json 2>/dev/null || echo 0)B"
+            head -c 900 part.json; echo
+            sleep 10
           done
 
   build:
