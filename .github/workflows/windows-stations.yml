@@ -194,6 +194,17 @@ jobs:
       # The workflow token may not create a tag on a commit that changes
       # workflow files (as this branch does), so the release tag is put on the
       # default branch; the body names the commit the installer was built from.
+      # The newest section of CHANGES-stations.md heads the release text.
+      - name: Release notes
+        id: notes
+        shell: bash
+        run: |
+          {
+            echo 'body<<NOTES_END'
+            awk '/^## /{n++} n==1' CHANGES-stations.md
+            echo 'NOTES_END'
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build installer and publish release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -203,6 +214,8 @@ jobs:
           releaseCommitish: ${{ github.event.repository.default_branch }}
           releaseName: "Turnout Stations v__VERSION__ (build ${{ github.run_number }})"
           releaseBody: |
+            ${{ steps.notes.outputs.body }}
+
             Windows 64-bit installer: download the file ending in `_x64-setup.exe` below.
             Unsigned build, so Windows SmartScreen may warn: choose "More info" → "Run anyway".
             Installs as "Turnout Stations" next to the original Turnout. Auto-update is off.

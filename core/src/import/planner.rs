@@ -14,7 +14,7 @@ use super::build::ClipParts;
 use super::catalog::{platform_floor_kind, TrackCatalog, Vertical};
 use super::crossings::{find_downgrades, Downgrade};
 use super::features::{parse_features, Features};
-use super::network::Network;
+use super::network::{Network, CUT_SNAP};
 use super::platforms::{find_stretches, Stretch};
 use super::settings::{DowngradeReport, ImportExtras, ImportReport, RequiredMod, TrackSource};
 use super::signals::{place_signals, SIGNAL_LABEL};
@@ -123,7 +123,7 @@ impl<'a> Planner<'a> {
         let mut counts: BTreeMap<i32, usize> = BTreeMap::new();
         for (ri, route) in self.net.routes.iter().enumerate() {
             for (k, &d) in route.knot_d.iter().enumerate() {
-                let slowed = self.downgrades.iter().any(|g| g.route == ri && d >= g.start - 0.5 && d < g.end - 0.5);
+                let slowed = self.downgrades.iter().any(|g| g.route == ri && d >= g.start - CUT_SNAP && d < g.end - CUT_SNAP);
                 let key = if slowed { fallback } else { self.kind_at(catalog, ri, d) };
                 let track = &mut tracks[offsets[ri] + k];
                 track.track_type = key;

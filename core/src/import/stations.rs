@@ -10,7 +10,7 @@ use crate::types::{Building, StationGroup, Track};
 use super::catalog::Category;
 use super::features::{ElementRef, Features, Names};
 use super::geometry::dist;
-use super::network::Network;
+use super::network::{Network, CUT_SNAP};
 use super::platforms::{Source, Stretch};
 use super::settings::{StationImportSettings, StationReport};
 
@@ -25,8 +25,6 @@ const LABEL_MODE_AUTO: i32 = -1;
 const FLOOR_WIDTH: f32 = 10.0;
 const FLOOR_COLOR: u32 = 4_291_611_852;
 const FLOOR_DECAL_COLOR: u32 = 0xFFFF_FFFF;
-/// Knots within this distance (m) of a stretch end belong to it.
-const KNOT_EPS: f64 = 0.5;
 const SECONDS_PER_DAY: u64 = 86_400;
 
 /// One station to write: its stretches and name tags.
@@ -123,7 +121,7 @@ fn station_group(id: i64, name: Option<String>, track_ids: Vec<i64>, position: (
 fn stretch_knots(st: &Stretch, idx: &TrackIndex<'_>) -> Vec<usize> {
     let base = idx.offsets[st.route];
     idx.net.routes[st.route].knot_d.iter().enumerate()
-        .filter(|(_, d)| **d >= st.start - KNOT_EPS && **d <= st.end + KNOT_EPS)
+        .filter(|(_, d)| **d >= st.start - CUT_SNAP && **d <= st.end + CUT_SNAP)
         .map(|(k, _)| base + k)
         .collect()
 }

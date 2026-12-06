@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use turnout_core::import::{blueprint_segments, import_orm, ImportExtras, ImportReport, Segment, StationImportSettings, StationReport};
 use turnout_core::nrc1::NrclipFile;
-use turnout_core::types::Clip;
+use turnout_core::types::{Clip, Track};
 
 const DATA_DIR_VAR: &str = "TURNOUT_FRANKFURT_OSM";
 const KMH_PER_MS: f64 = 3.6;
@@ -198,15 +198,26 @@ fn check_structure(c: &mut Checks, area: &str, a: &Imported) {
     let kinds: HashSet<i32> = a.clip.track_kinds.iter().map(|(k, _)| *k).collect();
     c.expect(a.clip.tracks.iter().all(|t| kinds.contains(&t.track_type)), format!("{area}: every track kind is declared"));
     let ids: HashSet<i64> = a.clip.tracks.iter().map(|t| t.node_id).collect();
+    let by_id: HashMap<i64, &Track> = a.clip.tracks.iter().map(|t| (t.node_id, t)).collect();
     for s in &a.clip.signals {
         c.expect(ids.contains(&s.pos_track_id) && (0.0..=1.0).contains(&s.pos_t), format!("{area}: signal {} sits on a track", s.id));
     }
     for g in &a.clip.station_groups {
         c.expect(!g.track_ids.is_empty(), format!("{area}: station {} has platform tracks", g.name));
         c.expect(g.track_ids.iter().all(|id| ids.contains(id)), format!("{area}: station {} lists existing tracks", g.name));
+        let lone = g.track_ids.iter().filter(|&&id| !has_platform_neighbour(&by_id, id, g.id)).count();
+        c.expect(lone == 0, format!("{area}: station {} has {lone} platform(s) of a single track node", g.name));
     }
     c.expect(a.report.signal_count == a.clip.signals.len() && a.report.signal_count > 0, format!("{area}: signals placed"));
     c.expect(a.clip.buildings.len() >= a.clip.station_groups.len(), format!("{area}: platform floors placed"));
+}
+
+/// A platform track node runs on to another node of its station: the game
+/// draws a platform along the track between two of them.
+fn has_platform_neighbour(by_id: &HashMap<i64, &Track>, id: i64, station: i64) -> bool {
+    by_id.get(&id).is_some_and(|t| {
+        [t.prev_node, t.next_node].iter().any(|n| by_id.get(n).is_some_and(|o| o.station_group_id == station))
+    })
 }
 
 fn import_part(json: &str, types: &[String], bbox: (f64, f64, f64, f64), existing: Vec<Segment>) -> (Vec<Segment>, ImportReport) {

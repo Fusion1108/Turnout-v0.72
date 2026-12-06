@@ -9,8 +9,9 @@ use super::features::{Features, NodeAttrs};
 use super::geometry::{RouteGeom, SegmentGrid};
 use super::RouteData;
 
-/// Nodes closer than this (meters) to a cut are reused instead of adding one.
-const CUT_SNAP: f64 = 2.0;
+/// Nodes closer than this (meters) to a cut are reused instead of adding one,
+/// so a node this close to a platform or slowed stretch's end is that end.
+pub(super) const CUT_SNAP: f64 = 2.0;
 /// How many segments ahead a synthetic node is searched for on its route.
 const KNOT_SEARCH_SEGMENTS: usize = 64;
 
