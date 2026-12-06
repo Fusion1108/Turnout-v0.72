@@ -91,6 +91,9 @@ fn App() -> impl IntoView {
     let (place_signals, set_place_signals) = create_signal(
         utils::load_bool("place_signals", true)
     );
+    let (join_blueprints, set_join_blueprints) = create_signal(
+        utils::load_bool("join_blueprints", false)
+    );
     // Persist on change
     create_effect(move |_| {
         utils::save_bool("apply_speed_limits", apply_speed_limits.get());
@@ -106,6 +109,9 @@ fn App() -> impl IntoView {
     });
     create_effect(move |_| {
         utils::save_bool("place_signals", place_signals.get());
+    });
+    create_effect(move |_| {
+        utils::save_bool("join_blueprints", join_blueprints.get());
     });
     create_effect(move |_| {
         let types = enabled_types.get();
@@ -155,6 +161,7 @@ fn App() -> impl IntoView {
                         tangent_mode=tangent_mode
                         create_stations=create_stations
                         place_signals=place_signals
+                        join_blueprints=join_blueprints
                         set_drawer_open=set_drawer_open
                     />
                     <components::Search />
@@ -179,6 +186,8 @@ fn App() -> impl IntoView {
                                 set_create_stations=set_create_stations
                                 place_signals=place_signals
                                 set_place_signals=set_place_signals
+                                join_blueprints=join_blueprints
+                                set_join_blueprints=set_join_blueprints
                             />
                         </aside>
                     </Show>

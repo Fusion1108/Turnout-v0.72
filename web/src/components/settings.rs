@@ -12,6 +12,8 @@ pub fn Settings(
     set_create_stations: WriteSignal<bool>,
     place_signals: ReadSignal<bool>,
     set_place_signals: WriteSignal<bool>,
+    join_blueprints: ReadSignal<bool>,
+    set_join_blueprints: WriteSignal<bool>,
 ) -> impl IntoView {
     view! {
         <aside id="settings-panel">
@@ -42,6 +44,12 @@ pub fn Settings(
                 >
                     <i class=move || if place_signals.get() { "fa-solid fa-square-check" } else { "fa-regular fa-square" }></i>
                     <span class="label">"신호 자동 배치"</span>
+                </li>
+                <li on:click=move |_| set_join_blueprints.update(|v| *v = !*v)
+                    title="Leave out tracks your blueprints in the mods folder already cover, so this one starts where they end"
+                >
+                    <i class=move || if join_blueprints.get() { "fa-solid fa-square-check" } else { "fa-regular fa-square" }></i>
+                    <span class="label">"기존 블루프린트와 잇기"</span>
                 </li>
             </ul>
             <nav class="mode-switch"

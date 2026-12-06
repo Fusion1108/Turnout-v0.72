@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use turnout_core::import::{import_orm, ImportExtras, ImportReport, StationImportSettings, StationReport};
+use turnout_core::import::{blueprint_segments, import_orm, ImportExtras, ImportReport, Segment, StationImportSettings, StationReport};
 use turnout_core::nrc1::NrclipFile;
 use turnout_core::types::Clip;
 
@@ -39,6 +39,23 @@ const TRAM_AREA: Area = Area { file: "tram", types: &["tram", "subway", "light_r
 const HBF_AREA: Area = Area { file: "hbf", types: &["rail", "subway", "light_rail", "tram"] };
 const FRA_AREA: Area = Area { file: "fra", types: &["rail"] };
 
+/// The Hbf area split through the station throat into a west and an east
+/// part that overlap by ~300 m,
+/// `(south, west, north, east)`.
+const WEST_PART: (f64, f64, f64, f64) = (50.09, 8.63, 50.12, 8.652);
+const EAST_PART: (f64, f64, f64, f64) = (50.09, 8.648, 50.12, 8.74);
+const WHOLE: (f64, f64, f64, f64) = (50.09, 8.63, 50.12, 8.74);
+/// A joined piece closer than this (m) to an aligned piece of the other is a duplicate.
+const DUPLICATE_DIST: f64 = 1.5;
+/// Track of the whole area further than this (m) from both parts is missing.
+const MISSING_DIST: f64 = 3.0;
+/// Share of the whole area's track the two parts may leave out (the gaps at joints).
+const MAX_MISSING: f64 = 0.01;
+/// Share of the east part's track that may still double the west part's.
+const MAX_DUPLICATED: f64 = 0.005;
+/// Farthest a joint may lie from the west part's track (m).
+const JOINT_REACH: f64 = 6.0;
+
 struct Imported {
     report: ImportReport,
     clip: Clip,
@@ -51,7 +68,7 @@ fn data_dir() -> Option<PathBuf> {
 fn run(dir: &Path, area: &Area) -> Imported {
     let json = std::fs::read_to_string(dir.join(format!("{}.json", area.file))).expect("OSM data");
     let types: Vec<String> = area.types.iter().map(|s| (*s).to_string()).collect();
-    let extras = ImportExtras { create_stations: true, place_signals: true, settings: StationImportSettings::default() };
+    let extras = ImportExtras { create_stations: true, place_signals: true, settings: StationImportSettings::default(), ..ImportExtras::default() };
     let out = import_orm(&json, area.file, &types, true, None, false, &HashMap::new(), &extras, &|_| {})
         .expect("import succeeds");
     std::fs::write(dir.join(format!("{}.nrclip", area.file)), &out.bytes).expect("write blueprint");
@@ -190,6 +207,77 @@ fn check_structure(c: &mut Checks, area: &str, a: &Imported) {
     }
     c.expect(a.report.signal_count == a.clip.signals.len() && a.report.signal_count > 0, format!("{area}: signals placed"));
     c.expect(a.clip.buildings.len() >= a.clip.station_groups.len(), format!("{area}: platform floors placed"));
+}
+
+fn import_part(json: &str, types: &[String], bbox: (f64, f64, f64, f64), existing: Vec<Segment>) -> (Vec<Segment>, ImportReport) {
+    let extras = ImportExtras {
+        create_stations: true, place_signals: true, join_blueprints: !existing.is_empty(), existing_tracks: existing,
+        ..ImportExtras::default()
+    };
+    let out = import_orm(json, "part", types, true, Some(bbox), false, &HashMap::new(), &extras, &|_| {}).expect("import succeeds");
+    (blueprint_segments(&NrclipFile::from_bytes(&out.bytes).expect("blueprint reads back")), out.report)
+}
+
+/// Ground distance (m) between Mercator points.
+fn ground(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let scale = turnout_core::geo::merc_y_to_lat_rad(f64::midpoint(a.1, b.1)).cos();
+    (a.0 - b.0).hypot(a.1 - b.1) * scale
+}
+
+fn seg_dist(p: (f64, f64), (a, b): Segment) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    ground(p, (a.0 + dx * t, a.1 + dy * t))
+}
+
+fn heading((a, b): Segment) -> (f64, f64) {
+    let len = (b.0 - a.0).hypot(b.1 - a.1).max(1e-12);
+    ((b.0 - a.0) / len, (b.1 - a.1) / len)
+}
+
+/// Length-weighted share of `segs` lying within `dist` of an aligned segment of `others`.
+fn share_near(segs: &[Segment], others: &[Segment], dist: f64) -> f64 {
+    let (mut near, mut total) = (0.0, 0.0);
+    for &s in segs {
+        let len = ground(s.0, s.1);
+        let mid = (f64::midpoint(s.0.0, s.1.0), f64::midpoint(s.0.1, s.1.1));
+        let h = heading(s);
+        let hit = others.iter().any(|&o| {
+            let g = heading(o);
+            (h.0 * g.0 + h.1 * g.1).abs() > 0.9 && seg_dist(mid, o) <= dist
+        });
+        total += len;
+        if hit { near += len; }
+    }
+    near / total.max(1e-9)
+}
+
+/// Importing the west part, then the east part joined onto it, gives the
+/// whole area's track once: nothing doubled, nothing lost but the joint gaps.
+#[test]
+fn frankfurt_parts_join_without_doubling() {
+    let Some(dir) = data_dir() else {
+        println!("{DATA_DIR_VAR} not set: no Frankfurt data to check");
+        return;
+    };
+    let json = std::fs::read_to_string(dir.join("hbf.json")).expect("OSM data");
+    let types: Vec<String> = HBF_AREA.types.iter().map(|s| (*s).to_string()).collect();
+    let (west, _) = import_part(&json, &types, WEST_PART, Vec::new());
+    let (east, report) = import_part(&json, &types, EAST_PART, west.clone());
+    let (whole, _) = import_part(&json, &types, WHOLE, Vec::new());
+    let both: Vec<Segment> = west.iter().chain(&east).copied().collect();
+    let duplicated = share_near(&east, &west, DUPLICATE_DIST);
+    let missing = 1.0 - share_near(&whole, &both, MISSING_DIST);
+    let far_joints = report.joints.iter()
+        .map(|&(lat, lon)| turnout_core::geo::latlon_to_mercator(lat, lon))
+        .filter(|&p| !west.iter().any(|&s| seg_dist(p, s) <= JOINT_REACH))
+        .count();
+    println!("joints {}, far {far_joints}, duplicated {:.2}%, missing {:.2}%", report.joints.len(), duplicated * 100.0, missing * 100.0);
+    assert!(!report.joints.is_empty(), "the parts meet");
+    assert!(duplicated <= MAX_DUPLICATED, "{:.2}% of the east part doubles the west part", duplicated * 100.0);
+    assert!(missing <= MAX_MISSING, "{:.2}% of the track is in neither part", missing * 100.0);
+    assert_eq!(far_joints, 0, "joints lie at the west part's track ends");
 }
 
 #[test]

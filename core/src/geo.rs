@@ -68,6 +68,18 @@ pub fn inverse_geodesic(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> (f64, f64
     (dist * bearing.sin(), dist * bearing.cos())
 }
 
+/// The game's spherical destination formula, the inverse of
+/// [`inverse_geodesic`]: the point at ground offset `(dx, dy)` meters from the
+/// center. All angles in radians; returns `(lat, lon)`.
+#[must_use]
+pub fn forward_geodesic(lat1: f64, lon1: f64, dx: f64, dy: f64) -> (f64, f64) {
+    let angle = dx.hypot(dy) / EARTH_RADIUS;
+    let bearing = dx.atan2(dy);
+    let lat2 = (lat1.sin() * angle.cos() + lat1.cos() * angle.sin() * bearing.cos()).asin();
+    let lon2 = lon1 + (bearing.sin() * angle.sin() * lat1.cos()).atan2(angle.cos() - lat1.sin() * lat2.sin());
+    (lat2, lon2)
+}
+
 /// Convert slippy map tile `(z, x, y)` to WGS84 bounds `(west, south, east, north)`.
 #[must_use]
 pub fn tile_bounds(z: u32, x: u32, y: u32) -> (f64, f64, f64, f64) {
@@ -190,6 +202,16 @@ pub fn count_tiles_in_bbox(south: f64, west: f64, north: f64, east: f64, z_min: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forward_geodesic_undoes_inverse_geodesic() {
+        let (lat1, lon1) = (50.1_f64.to_radians(), 8.66_f64.to_radians());
+        let (lat2, lon2) = (50.123_f64.to_radians(), 8.61_f64.to_radians());
+        let (dx, dy) = inverse_geodesic(lat1, lon1, lat2, lon2);
+        let (lat, lon) = forward_geodesic(lat1, lon1, dx, dy);
+        assert!((lat - lat2).abs() * EARTH_RADIUS < 1e-3);
+        assert!((lon - lon2).abs() * EARTH_RADIUS < 1e-3);
+    }
 
     #[test]
     fn test_tile_bounds_z0() {

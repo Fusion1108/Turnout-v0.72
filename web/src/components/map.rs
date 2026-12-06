@@ -64,6 +64,7 @@ pub fn Map(
     tangent_mode: ReadSignal<bool>,
     create_stations: ReadSignal<bool>,
     place_signals: ReadSignal<bool>,
+    join_blueprints: ReadSignal<bool>,
     set_drawer_open: WriteSignal<bool>,
 ) -> impl IntoView {
     let map_ref = create_node_ref::<html::Div>();
@@ -379,6 +380,7 @@ pub fn Map(
         let extras = ImportExtras {
             create_stations: create_stations.get_untracked(),
             place_signals: place_signals.get_untracked(),
+            join_blueprints: join_blueprints.get_untracked(),
             ..ImportExtras::default()
         };
         let output = ImportOutputSignals { status: set_status, success: set_success_message, report: set_import_report };

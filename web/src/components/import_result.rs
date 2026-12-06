@@ -40,7 +40,7 @@ fn downgrade_item(d: &DowngradeReport) -> impl IntoView {
 
 #[component]
 pub fn ImportResult(report: ImportReport) -> impl IntoView {
-    let ImportReport { stations, downgrades, signal_count, signal_kind, required_mods, track_kinds } = report;
+    let ImportReport { stations, downgrades, signal_count, signal_kind, required_mods, track_kinds, joints } = report;
     let flagged = stations.iter().filter(|s| s.methods.contains(&GUESSED_METHOD)).count();
     view! {
         <section id="import-result">
@@ -50,6 +50,11 @@ pub fn ImportResult(report: ImportReport) -> impl IntoView {
                     <p class="hint">{format!("⚠ 표시된 {flagged}개 역은 OSM에 승강장이 없어 정차 위치와 길이로 만들었습니다. 게임에서 확인하세요.")}</p>
                 })}
                 <ul class="station-list">{stations.iter().map(station_item).collect_view()}</ul>
+            })}
+            {(!joints.is_empty()).then(|| view! {
+                <h3>{format!("기존 블루프린트와 이어지는 곳 {}곳", joints.len())}</h3>
+                <p class="hint">"겹치는 선로는 빼고, 기존 선로 끝에서 몇 m 떨어진 곳에서 시작합니다. 게임에서 블루프린트를 지도에 맞춰 놓은 뒤, 각 지점을 짧은 선로로 이어 주세요."</p>
+                <ul>{joints.iter().map(|&(lat, lon)| view! { <li>{format!("{lat:.5}, {lon:.5}")}</li> }).collect_view()}</ul>
             })}
             {(!downgrades.is_empty()).then(|| view! {
                 <h3>{format!("평면 교차로 감속 구간 {}곳", downgrades.len())}</h3>

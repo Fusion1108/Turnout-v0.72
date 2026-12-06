@@ -293,6 +293,20 @@ pub fn save_blueprint(app: tauri::AppHandle, name: String, data: Vec<u8>) -> Com
     Ok(path.to_string_lossy().to_string())
 }
 
+/// The tracks of every blueprint in the mods folder except the one an import
+/// named `name` is about to overwrite, for the import to continue from.
+pub fn existing_track_segments(app: &tauri::AppHandle, name: &str) -> Vec<turnout_core::import::Segment> {
+    let Some(mods_dir) = resolve_mods_dir(app) else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(&mods_dir) else { return Vec::new() };
+    let target = sanitize_folder_name(name);
+    entries.flatten()
+        .filter(|e| e.file_name().to_string_lossy() != target.as_str())
+        .filter_map(|e| fs::read(e.path().join("blueprints.nrclip")).ok())
+        .filter_map(|data| turnout_core::nrc1::NrclipFile::from_bytes(&data).ok())
+        .flat_map(|file| turnout_core::import::blueprint_segments(&file))
+        .collect()
+}
+
 fn sanitize_folder_name(name: &str) -> String {
     name.trim()
         .chars()

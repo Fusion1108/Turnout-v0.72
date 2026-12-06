@@ -72,7 +72,7 @@ fn fixture(name: &str) -> Clip {
 }
 
 fn full() -> ImportExtras {
-    ImportExtras { create_stations: true, place_signals: true, settings: StationImportSettings::default() }
+    ImportExtras { create_stations: true, place_signals: true, settings: StationImportSettings::default(), ..ImportExtras::default() }
 }
 
 #[test]

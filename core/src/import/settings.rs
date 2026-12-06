@@ -133,7 +133,13 @@ impl StationImportSettings {
 pub struct ImportExtras {
     pub create_stations: bool,
     pub place_signals: bool,
+    /// Leave out the tracks that blueprints already built cover, so this one
+    /// continues where they end.
+    pub join_blueprints: bool,
     pub settings: StationImportSettings,
+    /// The tracks of those blueprints, read by the app when `join_blueprints` is set.
+    #[serde(skip)]
+    pub existing_tracks: Vec<super::Segment>,
 }
 
 /// What an import produced, shown to the user afterwards.
@@ -147,6 +153,8 @@ pub struct ImportReport {
     pub required_mods: Vec<RequiredMod>,
     /// Track kinds laid, e.g. "rail 250km/h × 412 nodes".
     pub track_kinds: Vec<String>,
+    /// Where the new tracks end short of existing blueprints' tracks, `(lat, lon)`.
+    pub joints: Vec<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -15,11 +15,16 @@ pub fn import_orm(
     clip_bbox: Option<(f64, f64, f64, f64)>,
     tangent_mode: bool,
     type_speed_overrides: HashMap<String, u32>,
-    extras: ImportExtras,
+    mut extras: ImportExtras,
 ) -> CommandResult<(Vec<u8>, usize, ImportReport)> {
     let on_progress = |stage: &str| {
         let _ = app.emit("import-progress", stage);
     };
+
+    if extras.join_blueprints {
+        on_progress("Reading existing blueprints...");
+        extras.existing_tracks = crate::blueprint::existing_track_segments(&app, &name);
+    }
 
     let out = turnout_core::import::import_orm(
         &json, &name, &railway_types, apply_speed_limits, clip_bbox, tangent_mode,

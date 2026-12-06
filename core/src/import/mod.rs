@@ -2,7 +2,7 @@
 //!
 //! Pipeline:
 //! 1. Load Overpass JSON → OSM nodes + ways
-//! 2. Clip ways to bbox (optional)
+//! 2. Clip ways to bbox, and cut parts existing blueprints cover (optional)
 //! 3. Merge ways into continuous routes through shared endpoints
 //! 4. Simplify routes to control points (direction changes + max spacing)
 //! 5. Generate game track nodes with junction topology
@@ -20,6 +20,7 @@ mod catalog;
 mod crossings;
 mod features;
 mod geometry;
+mod join;
 mod network;
 mod planner;
 mod platforms;
@@ -33,6 +34,7 @@ use build::{attach_branches, build_track_nodes, serialize_to_nrclip};
 use planner::Planner;
 pub use catalog::{Category, TrackCatalog, TRACKPACK_SPEEDS_KMH, TRACKPACK_WORKSHOP_ID};
 pub use features::overpass_query;
+pub use join::{blueprint_segments, Segment};
 pub use settings::{DowngradeReport, ImportExtras, ImportReport, PlatformLengths, RequiredMod, StationImportSettings, StationReport, TrackSource};
 use simplify::{simplify_routes, subdivide_long_segments};
 
@@ -46,7 +48,8 @@ const BRANCH_OFFSET: f64 = 5.0; // meters — nudge branch root away from parent
 const EARTH_RADIUS: f64 = 6_378_137.0;
 
 type VanillaTrackData = (Vec<(i32, TrackKind)>, Vec<ModMeta>);
-type PreparedRoutes = (Vec<Vec<(usize, f64, f64)>>, RouteData, OsmData);
+/// Simplified routes, their data, the OSM data and the joints to existing blueprints.
+type PreparedRoutes = (Vec<Vec<(usize, f64, f64)>>, RouteData, OsmData, Vec<(f64, f64)>);
 
 // Vanilla game track type keys
 const TRACK_TYPE_HIGH_SPEED: i32 = 1;
@@ -162,6 +165,7 @@ fn prepare_routes(
     json: &str,
     railway_types: &[String],
     clip_to_bbox: Option<(f64, f64, f64, f64)>,
+    existing: &[Segment],
     on_progress: &dyn Fn(&str),
 ) -> Result<PreparedRoutes> {
     on_progress("Parsing OSM data...");
@@ -170,12 +174,16 @@ fn prepare_routes(
         on_progress("Clipping to selection...");
         clip_ways_to_bbox(&mut osm, bbox);
     }
+    if !existing.is_empty() {
+        on_progress("Cutting tracks existing blueprints cover...");
+    }
+    let joints = join::cut_covered(&mut osm, existing);
     on_progress("Merging routes...");
     let route_data = merge_ways_into_routes(&osm);
     on_progress("Simplifying tracks...");
     let simplified = simplify_routes(&route_data, &osm.node_layer);
     let simplified = subdivide_long_segments(simplified, &route_data.route_coords);
-    Ok((simplified, route_data, osm))
+    Ok((simplified, route_data, osm, joints))
 }
 
 /// Run the import pipeline up to track node generation and return the count.
@@ -187,7 +195,7 @@ pub fn count_track_nodes(
     tangent_mode: bool,
 ) -> Result<usize> {
     let empty = HashMap::new();
-    let (simplified, route_data, osm) = prepare_routes(json, railway_types, clip_to_bbox, &|_| {})?;
+    let (simplified, route_data, osm, _) = prepare_routes(json, railway_types, clip_to_bbox, &[], &|_| {})?;
     Ok(build_track_nodes(&simplified, &route_data, &osm, false, tangent_mode, &empty).len())
 }
 
@@ -213,7 +221,7 @@ pub fn import_orm(
 ) -> Result<ImportOutput> {
     let widened = spacing::widen_parallel_tracks(json, railway_types, extras.settings.track_spacing_factor);
     let json = widened.as_ref();
-    let (mut simplified, route_data, osm) = prepare_routes(json, railway_types, clip_to_bbox, on_progress)?;
+    let (mut simplified, route_data, osm, joints) = prepare_routes(json, railway_types, clip_to_bbox, &extras.existing_tracks, on_progress)?;
     let mut planner = Planner::new(json, railway_types, &route_data, &simplified, extras)?;
     on_progress("Finding platforms...");
     planner.plan_cuts(&mut simplified);
@@ -244,7 +252,8 @@ pub fn import_orm(
     }
 
     on_progress("Placing stations and signals...");
-    let (parts, report) = planner.finish(&mut track_nodes)?;
+    let (parts, mut report) = planner.finish(&mut track_nodes)?;
+    report.joints = joints;
 
     on_progress("Serializing blueprint...");
     let bytes = serialize_to_nrclip(track_nodes, name, parts)?;
