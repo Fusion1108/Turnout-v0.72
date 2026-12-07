@@ -266,7 +266,10 @@ fn a_station_on_four_tracks_is_on_double_track() {
 fn where_double_track_becomes_single_the_station_says_so() {
     let report = analysis(&double_then_single());
     let s = station(&report, "분기역");
-    assert!(s.rows.iter().any(|r| r.reasons.iter().any(|x| x.contains("복선·단선"))), "{s:#?}");
+    assert_eq!(s.section, "복선·단선 경계", "{s:#?}");
+    let mut statuses = statuses(s);
+    statuses.sort_unstable();
+    assert_eq!(statuses, ["교행 가능", "추월 불가 (대피선 없음)"], "{s:#?}");
 }
 
 #[test]

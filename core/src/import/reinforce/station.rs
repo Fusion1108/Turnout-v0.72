@@ -17,6 +17,14 @@ use super::{lat_lon, Inputs, STATUS_NO_OVERTAKING, STATUS_PASSING};
 pub(super) const SECTION_DOUBLE: &str = "복선";
 pub(super) const SECTION_SINGLE: &str = "단선";
 pub(super) const SECTION_UNCERTAIN: &str = "불확실";
+/// Double track on one side, single on the other: the double track works as
+/// the passing loop of the single track.
+const SECTION_BORDER: &str = "복선·단선 경계";
+const BORDER_RULE: &str = "(4) 단선 구간의 역 — 복선 끝이 교행선 역할";
+const BORDER_MEETING: &str = "맞은편 열차: 복선의 다른 선로로 들어옴";
+const NO_STOP_THIS_WAY: &str = "이 방향 정차 승강장 없음";
+/// Why a station's section could not be told from its sides.
+const SECTION_UNKNOWN_REASON: &str = "구조 불확실 (역 밖 선로의 운행 방향을 알 수 없음)";
 const SHAPE_THROUGH: &str = "통과식";
 const SHAPE_STUB: &str = "두단식";
 const SHAPE_MIXED: &str = "혼합형";
@@ -145,17 +153,18 @@ impl Look<'_> {
         let side_kinds: Vec<&'static str> = open_sides.iter().map(|&k| self.side_kind(&sides[k], [1, -1][k])).collect();
         let section = match side_kinds.as_slice() {
             _ if open_sides.iter().any(|&k| cut[k]) => SECTION_UNCERTAIN,
-            [a, b] => same(a, b),
+            [a, b] => joined(a, b),
             [a] => a,
             _ => SECTION_UNCERTAIN,
         };
+        let double_side = open_sides.iter().zip(&side_kinds).find(|(_, kind)| **kind == SECTION_DOUBLE).map(|(&k, _)| [1i8, -1][k]);
         let rows = if shape == SHAPE_UNKNOWN {
             vec![self.unknown_row("데이터 부족 (양끝이 막힌 승강장 선로)")]
         } else {
             let mut rows = if through.is_empty() { Vec::new() } else if cut.contains(&true) {
                 vec![self.unknown_row("경계 걸림 (선로가 받은 지도 밖으로 이어짐)")]
             } else {
-                self.through_rows(&through, section, section_reason(&side_kinds))
+                self.through_rows(&through, section, double_side)
             };
             if let Some(stub_side) = stubs.first().map(|s| s.1) {
                 let k = usize::from(stub_side < 0);
@@ -258,11 +267,15 @@ impl Look<'_> {
         (dirs.contains(&sign), dirs.contains(&-sign))
     }
 
-    fn through_rows(&self, through: &[&Stretch], section: &str, uncertain: &str) -> Vec<DirectionRow> {
-        match section {
-            SECTION_DOUBLE => [1, -1].map(|s| self.overtaking_row(through, s)).to_vec(),
-            SECTION_SINGLE => vec![self.passing_row(through)],
-            _ => vec![self.unknown_row(uncertain)],
+    /// Rows of the through platforms. Where double track meets single, trains
+    /// heading to the double side are checked for overtaking, and those
+    /// heading to the single side for passing opposing trains.
+    fn through_rows(&self, through: &[&Stretch], section: &str, double_side: Option<i8>) -> Vec<DirectionRow> {
+        match (section, double_side) {
+            (SECTION_DOUBLE, _) => [1, -1].map(|s| self.overtaking_row(through, s)).to_vec(),
+            (SECTION_SINGLE, _) => vec![self.passing_row(through)],
+            (SECTION_BORDER, Some(s)) => vec![self.overtaking_row(through, s), self.border_row(through, -s)],
+            _ => vec![self.unknown_row(SECTION_UNKNOWN_REASON)],
         }
     }
 
@@ -339,6 +352,22 @@ impl Look<'_> {
             plan: "교행선 1선과 분기 2개 추가해 2선 교행역으로 (3단계에서 건설)".into(),
             ..base
         }, through)
+    }
+
+    /// Trains heading to side `s`, where the double track ends: each direction
+    /// keeps its own track up to the switch where the line becomes single, so
+    /// opposing trains meet there with no loop to add. Only a platform too
+    /// short for a full train stopping that way falls short.
+    fn border_row(&self, through: &[&Stretch], s: i8) -> DirectionRow {
+        let toward = self.toward(s);
+        let base = DirectionRow { toward: toward.clone(), rule: BORDER_RULE.into(), fast_path: BORDER_MEETING.into(), fast_stop: "-".into(), ..DirectionRow::default() };
+        let stops = self.stopping(through, Some(s));
+        let full = stops.iter().find(|(p, _)| p.end - p.start >= self.length() - LENGTH_TOLERANCE);
+        match (full, stops.is_empty()) {
+            (Some((p, dir)), _) => self.kept(DirectionRow { status: STATUS_PASSING.into(), rb_stop: self.stop_text(p, *dir, &toward), ..base }),
+            (None, false) => self.too_short(DirectionRow { status: "교행 불가 (유효 길이 부족)".into(), ..base }),
+            (None, true) => self.kept(DirectionRow { status: STATUS_PASSING.into(), rb_stop: NO_STOP_THIS_WAY.into(), ..base }),
+        }
     }
 
     fn stub_row(&self, stubs: &[&Stretch], open: i8, approaches: &[Approach]) -> DirectionRow {
@@ -565,18 +594,13 @@ fn side_section(tracks: &[Approach]) -> &'static str {
     }
 }
 
-/// Why a station's section could not be told from its two sides.
-fn section_reason(sides: &[&'static str]) -> &'static str {
-    let has = |kind| sides.contains(&kind);
-    if has(SECTION_DOUBLE) && has(SECTION_SINGLE) {
-        "복선·단선이 만나는 역 (한쪽 복선, 한쪽 단선)"
-    } else {
-        "구조 불확실 (역 밖 선로의 운행 방향을 알 수 없음)"
+/// The section of a station from those of its two sides.
+fn joined(a: &'static str, b: &'static str) -> &'static str {
+    match (a, b) {
+        _ if a == b => a,
+        (SECTION_DOUBLE, SECTION_SINGLE) | (SECTION_SINGLE, SECTION_DOUBLE) => SECTION_BORDER,
+        _ => SECTION_UNCERTAIN,
     }
-}
-
-fn same(a: &'static str, b: &'static str) -> &'static str {
-    if a == b { a } else { SECTION_UNCERTAIN }
 }
 
 /// Lines on one side: tracks within `LINE_GAP` of each other form one.

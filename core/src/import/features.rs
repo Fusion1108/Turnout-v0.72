@@ -220,6 +220,10 @@ struct Raw<'a> {
     nodes: HashMap<u64, (f64, f64)>,
     node_tags: HashMap<u64, &'a serde_json::Value>,
     ways: HashMap<u64, (&'a Vec<serde_json::Value>, &'a serde_json::Value)>,
+    /// Tagged nodes and ways in the order of the response, so features are
+    /// listed the same way on every run.
+    tagged_node_order: Vec<u64>,
+    way_order: Vec<u64>,
 }
 
 impl Raw<'_> {
@@ -239,11 +243,12 @@ pub(super) fn parse_features(json: &serde_json::Value, railway_types: &[String])
     let mut f = Features::default();
     let track_nodes = collect_track_ways(&raw, railway_types, &mut f);
 
-    for (&id, tags) in &raw.node_tags {
-        let Some(&pos) = raw.nodes.get(&id) else { continue };
+    for &id in &raw.tagged_node_order {
+        let (Some(&pos), Some(tags)) = (raw.nodes.get(&id), raw.node_tags.get(&id)) else { continue };
         add_node_feature(&mut f, id, pos, tags, track_nodes.contains(&id));
     }
-    for (&id, &(_, tags)) in &raw.ways {
+    for &id in &raw.way_order {
+        let (_, tags) = raw.ways[&id];
         let coords = raw.way_coords(id);
         if coords.len() < 2 { continue; }
         if tag(tags, "railway") == Some("platform_edge") {
@@ -267,18 +272,20 @@ pub(super) fn parse_features(json: &serde_json::Value, railway_types: &[String])
 }
 
 fn index_elements(elements: &[serde_json::Value]) -> Raw<'_> {
-    let mut raw = Raw { nodes: HashMap::new(), node_tags: HashMap::new(), ways: HashMap::new() };
+    let mut raw = Raw { nodes: HashMap::new(), node_tags: HashMap::new(), ways: HashMap::new(), tagged_node_order: Vec::new(), way_order: Vec::new() };
     for e in elements {
         let Some(id) = e["id"].as_u64() else { continue };
         match e["type"].as_str() {
             Some("node") => {
                 let (Some(lat), Some(lon)) = (e["lat"].as_f64(), e["lon"].as_f64()) else { continue };
                 raw.nodes.insert(id, latlon_to_mercator(lat, lon));
-                if e.get("tags").is_some() { raw.node_tags.insert(id, &e["tags"]); }
+                if e.get("tags").is_some() && raw.node_tags.insert(id, &e["tags"]).is_none() {
+                    raw.tagged_node_order.push(id);
+                }
             }
             Some("way") => {
-                if let Some(nodes) = e["nodes"].as_array() {
-                    raw.ways.insert(id, (nodes, &e["tags"]));
+                if let Some(nodes) = e["nodes"].as_array() && raw.ways.insert(id, (nodes, &e["tags"])).is_none() {
+                    raw.way_order.push(id);
                 }
             }
             _ => {}

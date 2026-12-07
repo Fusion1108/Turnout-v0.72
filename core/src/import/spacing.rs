@@ -81,7 +81,9 @@ pub(super) fn widen_parallel_tracks<'a>(json: &'a str, railway_types: &[String],
         .filter(|e| e["type"] == "node")
         .filter_map(|e| Some((e["id"].as_u64()?, (e["lat"].as_f64()?, e["lon"].as_f64()?))))
         .collect();
-    let Some(&(lat0, lon0)) = nodes.values().next() else { return Cow::Borrowed(json) };
+    // The frame's origin is the first node of the response, the same on every run.
+    let first = elements.iter().find(|e| e["type"] == "node").and_then(|e| nodes.get(&e["id"].as_u64()?));
+    let Some(&(lat0, lon0)) = first else { return Cow::Borrowed(json) };
     let frame = Frame { lat0, lon0, cos0: lat0.to_radians().cos() };
     let local: HashMap<u64, Point> = nodes.iter().map(|(&id, &p)| (id, frame.to_local(p))).collect();
     let ways = track_ways(elements, railway_types);
