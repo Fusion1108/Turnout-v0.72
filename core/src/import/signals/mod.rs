@@ -181,10 +181,16 @@ pub(super) fn direction_conflict(lines: &Lines, ri: usize, f: &Features) -> Opti
     (keep_right(side, lines.left_hand) != preferred).then_some(preferred)
 }
 
-/// The running direction a parallel track beside `d` gives route `ri`
-/// there, for a route worked both ways as a whole but double track in part.
-pub(super) fn local_direction(lines: &Lines, ri: usize, d: f64) -> Option<i8> {
-    neighbour_at(lines.net, ri, d).map(|n| keep_right(n.side, lines.left_hand))
+/// The running directions of route `ri` at `d` alone: the one its parallel
+/// track there gives it, or both without one. A long route can be one track
+/// of a double line in one place and the other track, or single track,
+/// elsewhere, while its signals follow one direction for all of it. A route
+/// with an OSM running direction keeps it.
+pub(super) fn local_directions(lines: &Lines, ri: usize, d: f64, f: &Features) -> Vec<i8> {
+    if let Some(dir) = preferred_direction(&lines.net.routes[ri], f) {
+        return vec![dir];
+    }
+    neighbour_at(lines.net, ri, d).map_or(BOTH_DIRECTIONS.to_vec(), |n| vec![keep_right(n.side, lines.left_hand)])
 }
 
 fn preferred_direction(route: &RouteInfo, f: &Features) -> Option<i8> {

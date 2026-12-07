@@ -8,7 +8,7 @@ use super::super::catalog::Category;
 use super::super::geometry::dist;
 use super::super::network::Network;
 use super::super::platforms::Stretch;
-use super::super::signals::{direction_conflict, local_direction};
+use super::super::signals::{direction_conflict, local_directions};
 use super::graph::{dot, Graph, Leg, Pos};
 use super::passing::{check, middle, platform_end, point, Check};
 use super::report::{DirectionRow, StationAnalysis};
@@ -229,14 +229,11 @@ impl Look<'_> {
     }
 
     /// Whether trains run outward and inward on route `oi` at `along`, where
-    /// `sign` is the way along it that leads outward. A route worked both
-    /// ways as a whole takes the direction its parallel track gives it here.
+    /// `sign` is the way along it that leads outward, judged from the tracks
+    /// there rather than the whole route.
     fn running(&self, oi: usize, along: f64, sign: i8) -> (bool, bool) {
-        let both = (self.g.allows(oi, sign), self.g.allows(oi, -sign));
-        match local_direction(self.inputs.lines, oi, along) {
-            Some(dir) if both == (true, true) => (dir == sign, dir == -sign),
-            _ => both,
-        }
+        let dirs = local_directions(self.inputs.lines, oi, along, self.inputs.features);
+        (dirs.contains(&sign), dirs.contains(&-sign))
     }
 
     fn through_rows(&self, through: &[&Stretch], section: &str, uncertain: &str) -> Vec<DirectionRow> {
