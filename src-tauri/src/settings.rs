@@ -1,6 +1,6 @@
 use tauri::{Emitter, Manager};
 use tauri_plugin_store::StoreExt;
-use turnout_core::import::StationImportSettings;
+use turnout_core::import::{RegionFileSettings, StationImportSettings};
 
 use crate::error::{CommandError, CommandResult};
 
@@ -151,6 +151,8 @@ pub struct Settings {
     #[serde(default = "default_overpass_timeout")]
     pub overpass_timeout: u32,
     #[serde(default)]
+    pub region_file: RegionFileSettings,
+    #[serde(default)]
     pub type_speed_overrides: std::collections::HashMap<String, u32>,
     #[serde(default)]
     pub apple_access_key: Option<String>,
@@ -206,6 +208,7 @@ impl Default for Settings {
             mods_dir_override: None,
             map_theme: "system".to_string(),
             overpass_timeout: 60,
+            region_file: RegionFileSettings::default(),
             type_speed_overrides: std::collections::HashMap::new(),
             apple_access_key: None,
             apple_map_version: None,
@@ -230,6 +233,7 @@ pub fn load(app: &tauri::AppHandle) -> Settings {
         map_theme: store.get("map_theme")
             .and_then(|v| v.as_str().map(String::from))
             .unwrap_or_else(|| "system".to_string()),
+        region_file: store.get("region_file").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default(),
         overpass_timeout: store.get("overpass_timeout")
             .and_then(|v| u32::try_from(v.as_u64()?).ok())
             .unwrap_or(60)
@@ -330,6 +334,9 @@ pub fn set_settings(app: tauri::AppHandle, settings: Settings) -> CommandResult<
     store.set("mods_dir_override", serde_json::json!(settings.mods_dir_override));
     store.set("check_for_updates", serde_json::json!(settings.network.check_for_updates));
     store.set("map_theme", serde_json::json!(settings.map_theme));
+    let previous_region: RegionFileSettings = store.get("region_file")
+        .and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    store.set("region_file", serde_json::json!(settings.region_file));
     store.set("overpass_timeout", serde_json::json!(settings.overpass_timeout));
     store.set("type_speed_overrides", serde_json::json!(settings.type_speed_overrides));
     store.set("apple_auto_refresh", serde_json::json!(settings.network.apple_auto_refresh));
@@ -359,6 +366,9 @@ pub fn set_settings(app: tauri::AppHandle, settings: Settings) -> CommandResult<
         handle.set_base_url(resolve_orm_base(settings.orm_base_url.as_deref()));
     }
     let _ = app.emit("settings-changed", &settings);
+    if previous_region != settings.region_file {
+        let _ = app.emit("import-source-changed", ());
+    }
     // Re-evaluate auto-refresh now (e.g. it was just re-enabled) instead of
     // waiting out the loop's current sleep — but only on an actual toggle, so an
     // unrelated save can't kick the refresher into the feedback loop above.

@@ -328,10 +328,26 @@ pub fn Map(
     let preview_timeout = store_value::<Option<i32>>(None);
     let cached_json = store_value::<Option<String>>(None);
     let cached_bbox = store_value::<Option<(f64, f64, f64, f64)>>(None);
+    let source_changed = leptos::create_trigger();
+    crate::tauri::listen_to_events(&["import-source-changed"], move |_| {
+        cached_json.set_value(None);
+        cached_bbox.set_value(None);
+        source_changed.notify();
+    });
+    // Drop the pending debounce and make any answer still on its way stale.
+    let cancel_preview = move || {
+        if let Some(h) = preview_timeout.get_value() {
+            web_sys::window().expect("window").clear_timeout_with_handle(h);
+        }
+        preview_timeout.set_value(None);
+        fetch_generation.update_value(|g| *g = g.wrapping_add(1));
+    };
 
     create_effect(move |_| {
+        source_changed.track();
         let current_bbox = bbox.get();
         if current_bbox.is_none() {
+            cancel_preview();
             map_set_geojson("preview", empty_geojson());
             cached_json.set_value(None);
             cached_bbox.set_value(None);
@@ -341,12 +357,9 @@ pub fn Map(
         // Skip if bbox unchanged
         if cached_bbox.get_value() == current_bbox { return; }
 
-        // Cancel previous debounce
-        if let Some(h) = preview_timeout.get_value() {
-            web_sys::window().expect("window").clear_timeout_with_handle(h);
-        }
-        let fetch_gen = fetch_generation.get_value().wrapping_add(1);
-        fetch_generation.set_value(fetch_gen);
+        cancel_preview();
+        let fetch_gen = fetch_generation.get_value();
+        let stale = move || fetch_generation.get_value() != fetch_gen;
         let cb = Closure::once(move || {
             spawn_local(async move {
                 // Guard against oversized bbox
@@ -360,7 +373,7 @@ pub fn Map(
                 match crate::overpass::fetch_area((s, w, n, e), set_status).await {
                     Ok(json) => {
                         // Discard stale response if a newer fetch was started
-                        if fetch_generation.get_value() != fetch_gen { return; }
+                        if stale() { return; }
                         let enabled = enabled_types.get_untracked();
                         let stats = analyze_overpass_json(&json, &enabled);
                         set_available_types.set(stats.railway_types);
@@ -381,7 +394,9 @@ pub fn Map(
                             set_status.set(format!("{} ways — counting nodes...", stats.way_count));
                             let clip_bbox = if clip_active.get_untracked() { Some((s, w, n, e)) } else { None };
                             let tangent = tangent_mode.get_untracked();
-                            match crate::tauri::count_track_nodes(&json, &enabled, clip_bbox, tangent).await {
+                            let counted = crate::tauri::count_track_nodes(&json, &enabled, clip_bbox, tangent).await;
+                            if stale() { return; }
+                            match counted {
                                 Ok(exact) => {
                                     set_over_limit.set(exact > MAX_TRACK_NODES);
                                     if exact > MAX_TRACK_NODES {
@@ -404,7 +419,7 @@ pub fn Map(
                         }
                     }
                     Err(err) => {
-                        set_status.set(format!("받기 실패: {err}"));
+                        if !stale() { set_status.set(format!("받기 실패: {err}")); }
                     }
                 }
             });
@@ -500,7 +515,8 @@ pub fn Map(
     let on_name_confirm = Callback::new(move |name: String| {
         set_show_name_prompt.set(false);
         let Some((s, w, n, e)) = bbox.get_untracked() else { return };
-        let cached = cached_json.get_value();
+        // A preview of an earlier selection or source is fetched again.
+        let cached = cached_json.get_value().filter(|_| cached_bbox.get_value() == Some((s, w, n, e)));
         let types = enabled_types.get_untracked();
         let speed = apply_speed_limits.get_untracked();
         let clip = clip_active.get_untracked();

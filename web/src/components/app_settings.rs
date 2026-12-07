@@ -1,7 +1,7 @@
 use leptos::{wasm_bindgen, component, view, IntoView, create_signal, create_effect, SignalGet, SignalSet, SignalUpdate, spawn_local, store_value, web_sys, CollectView};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use turnout_core::import::StationImportSettings;
+use turnout_core::import::{RegionFileSettings, StationImportSettings};
 
 /// Mirror of the backend `NetworkSettings` — features that automatically contact
 /// external servers. Nested under `network` on the wire (not flattened, so
@@ -28,6 +28,8 @@ pub struct Settings {
     pub map_theme: String,
     #[serde(default = "default_overpass_timeout")]
     pub overpass_timeout: u32,
+    #[serde(default)]
+    pub region_file: RegionFileSettings,
     #[serde(default)]
     pub type_speed_overrides: std::collections::HashMap<String, u32>,
     #[serde(default)]
@@ -64,6 +66,7 @@ impl Default for Settings {
             mods_dir_override: None,
             map_theme: "system".to_string(),
             overpass_timeout: 60,
+            region_file: RegionFileSettings::default(),
             type_speed_overrides: std::collections::HashMap::new(),
             apple_access_key: None,
             apple_map_version: None,
@@ -181,6 +184,7 @@ pub fn AppSettings() -> impl IntoView {
     let (check_updates, set_check_updates) = create_signal(true);
     let (theme, set_theme) = create_signal("system".to_string());
     let (timeout, set_timeout) = create_signal(60u32);
+    let (region_file, set_region_file) = create_signal(RegionFileSettings::default());
     let (speed_overrides, set_speed_overrides) = create_signal(std::collections::HashMap::<String, u32>::new());
     let (apple_key, set_apple_key) = create_signal::<Option<String>>(None);
     let (apple_map_ver, set_apple_map_ver) = create_signal::<Option<String>>(None);
@@ -205,6 +209,7 @@ pub fn AppSettings() -> impl IntoView {
             set_check_updates.set(settings.network.check_for_updates);
             set_theme.set(settings.map_theme);
             set_timeout.set(settings.overpass_timeout);
+            set_region_file.set(settings.region_file);
             set_speed_overrides.set(settings.type_speed_overrides);
             set_apple_key.set(settings.apple_access_key);
             set_apple_map_ver.set(settings.apple_map_version);
@@ -238,6 +243,7 @@ pub fn AppSettings() -> impl IntoView {
         let updates = check_updates.get();
         let t = theme.get();
         let tout = timeout.get();
+        let region = region_file.get();
         let speeds = speed_overrides.get();
         let ak = apple_key.get();
         let amv = apple_map_ver.get();
@@ -258,6 +264,7 @@ pub fn AppSettings() -> impl IntoView {
                 mods_dir_override: mods,
                 map_theme: t,
                 overpass_timeout: tout,
+                region_file: region,
                 type_speed_overrides: speeds,
                 apple_access_key: ak,
                 apple_map_version: amv,
@@ -333,6 +340,16 @@ pub fn AppSettings() -> impl IntoView {
         });
     };
 
+    let on_pick_region = move |_| {
+        spawn_local(async move {
+            match crate::tauri::pick_region_file().await {
+                Ok(Some(path)) => set_region_file.update(|region| region.path = Some(path)),
+                Ok(None) => {}
+                Err(e) => set_status.set(format!("파일 선택 실패: {e}")),
+            }
+        });
+    };
+
     let on_auto_detect = move |_| {
         set_mods_dir.set(None);
     };
@@ -399,6 +416,23 @@ pub fn AppSettings() -> impl IntoView {
                     }).collect_view()}
                 </nav>
                 <p class="hint">"The toolbar sets each overlay option separately. Presets are the original one-click styles, such as Speed and Electrification."</p>
+            </fieldset>
+
+            <fieldset>
+                <legend>"지도 데이터"</legend>
+                <p class="path-display">{move || region_file.get().path.unwrap_or_else(|| "Overpass 사용".into())}</p>
+                <nav>
+                    <button type="button" on:click=on_pick_region>"지역 파일(.osm.pbf) 선택"</button>
+                    <button type="button" disabled=move || region_file.get().path.is_none()
+                        on:click=move |_| set_region_file.update(|r| r.path = None)>"선택 해제"</button>
+                </nav>
+                <p class="hint">"선택 영역이 파일 범위를 벗어나면 Overpass를 사용합니다. 파일에는 범위가 사각형으로만 적혀 있으니, Geofabrik의 .poly 경계 파일(예: liechtenstein.poly)을 같은 폴더에 두면 실제 경계로 판단합니다."</p>
+                <label><input type="checkbox" prop:checked=move || region_file.get().layers.train_routes
+                    on:change=move |ev| set_region_file.update(|r| r.layers.train_routes = leptos::event_target_checked(&ev))/>" 열차 노선 관계"</label>
+                <label><input type="checkbox" prop:checked=move || region_file.get().layers.roads
+                    on:change=move |ev| set_region_file.update(|r| r.layers.roads = leptos::event_target_checked(&ev))/>" 도로"</label>
+                <label><input type="checkbox" prop:checked=move || region_file.get().layers.water
+                    on:change=move |ev| set_region_file.update(|r| r.layers.water = leptos::event_target_checked(&ev))/>" 수역·수로"</label>
             </fieldset>
 
             <fieldset>

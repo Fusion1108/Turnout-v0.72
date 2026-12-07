@@ -3,7 +3,7 @@
 //! a busy server again after a pause, and the parts are put back together.
 
 use leptos::{SignalSet, WriteSignal};
-use turnout_core::import::{is_too_heavy, merge_overpass_json, overpass_query, parts, quarters};
+use turnout_core::import::{is_too_heavy, merge_overpass_json, parts, quarters};
 
 type Bbox = (f64, f64, f64, f64);
 
@@ -32,7 +32,16 @@ struct Part {
 
 /// The Overpass data of `(south, west, north, east)`, reporting progress on `status`.
 pub async fn fetch_area(bbox: Bbox, status: WriteSignal<String>) -> Result<String, String> {
-    let timeout = crate::components::app_settings::load_settings().await.overpass_timeout;
+    let settings = crate::components::app_settings::load_settings().await;
+    if settings.region_file.path.is_some() {
+        status.set("지역 파일에서 읽는 중...".into());
+        match crate::tauri::read_region_file(bbox).await {
+            Ok(Some(json)) => return Ok(json),
+            Ok(None) => status.set("파일 범위 밖이거나 범위가 없어 Overpass에서 받는 중...".into()),
+            Err(e) => status.set(format!("지역 파일을 읽을 수 없어 Overpass에서 받는 중: {e}")),
+        }
+    }
+    let timeout = settings.overpass_timeout;
     let mut pending: Vec<Part> = parts(bbox).into_iter().rev().map(|area| Part { area, depth: 0, deferred: false }).collect();
     let in_parts = pending.len() > 1;
     let mut done = Vec::new();
@@ -41,7 +50,7 @@ pub async fn fetch_area(bbox: Bbox, status: WriteSignal<String>) -> Result<Strin
         if in_parts || part.depth > 0 {
             status.set(format!("영역이 커서 나눠 받는 중... {}개 완료, {}개 남음", done.len(), pending.len() + 1));
         }
-        match crate::tauri::fetch_overpass(&overpass_query(timeout, part.area)).await {
+        match crate::tauri::fetch_overpass(&settings.region_file.layers.query(timeout, part.area)).await {
             Ok(json) => {
                 done.push(json);
                 busy_waits = 0;

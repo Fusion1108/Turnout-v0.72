@@ -12,28 +12,64 @@ use super::features::MODE_KEYS;
 /// is fetched again in quarters.
 pub const TOO_HEAVY_MARKS: [&str; 2] = ["Query timed out", "out of memory"];
 
+/// Optional map layers, available for local and online imports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MapLayers {
+    pub train_routes: bool,
+    pub roads: bool,
+    pub water: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct RegionFileSettings {
+    pub path: Option<String>,
+    pub layers: MapLayers,
+}
+
 /// Overpass query for the railway ways in a bbox plus the station data around
 /// them: stops and platforms of rail modes, and the `stop_area` / platform
 /// relations holding them. Bus stops and their stop areas are left out.
 #[must_use]
-pub fn overpass_query(timeout: u32, (s, w, n, e): (f64, f64, f64, f64)) -> String {
-    let b = format!("{s},{w},{n},{e}");
-    let modes = MODE_KEYS.iter().map(|(k, _)| *k).collect::<Vec<_>>().join("|");
-    let rail_mode = format!("[~\"^({modes})$\"~\"^yes$\"]");
-    format!(
-        "[out:json][timeout:{timeout}];(\
-         way[\"railway\"]({b});\
-         node[\"railway\"~\"^(station|halt|tram_stop|stop)$\"]({b});\
-         node[\"public_transport\"~\"^(station|stop_position|platform)$\"]{rail_mode}({b});\
-         way[\"public_transport\"=\"platform\"]{rail_mode}({b});\
-         way[\"highway\"=\"platform\"]{rail_mode}({b});\
-         relation[\"railway\"=\"platform\"]({b});\
-         )->.rail;(\
-         .rail;\
-         rel(bn.rail)[\"public_transport\"~\"^(stop_area|platform)$\"];\
-         rel(bw.rail)[\"public_transport\"~\"^(stop_area|platform)$\"];\
-         );(._;>;);out body;"
-    )
+pub fn overpass_query(timeout: u32, bbox: (f64, f64, f64, f64)) -> String {
+    MapLayers::default().query(timeout, bbox)
+}
+
+impl MapLayers {
+    /// Select route and waterway member lists without expanding relations
+    /// that can run far outside the area; water areas come with their rings.
+    #[must_use]
+    pub fn query(self, timeout: u32, (s, w, n, e): (f64, f64, f64, f64)) -> String {
+        let b = format!("{s},{w},{n},{e}");
+        let modes = MODE_KEYS.iter().map(|(k, _)| *k).collect::<Vec<_>>().join("|");
+        let rail_mode = format!("[~\"^({modes})$\"~\"^yes$\"]");
+        let roads = if self.roads { format!("way[highway]({b});") } else { String::new() };
+        let (water, water_lists) = if self.water {
+            (
+                format!("node[natural=water]({b});way[natural=water]({b});rel[natural=water][type=multipolygon]({b});\
+                         node[waterway]({b});way[waterway]({b});rel[waterway][type=multipolygon]({b});"),
+                format!("rel[natural=water][type!=multipolygon]({b});rel[waterway][type!=multipolygon]({b});"),
+            )
+        } else { (String::new(), String::new()) };
+        let route_list = if self.train_routes { format!("rel[route=train]({b});") } else { String::new() };
+        let lists = format!("{route_list}{water_lists}");
+        let routes = if lists.is_empty() { lists } else { format!("({lists});out body;") };
+        format!(
+            "[out:json][timeout:{timeout}];(\
+             way[\"railway\"]({b});\
+             node[\"railway\"~\"^(station|halt|tram_stop|stop)$\"]({b});\
+             node[\"public_transport\"~\"^(station|stop_position|platform)$\"]{rail_mode}({b});\
+             way[\"public_transport\"=\"platform\"]{rail_mode}({b});\
+             way[\"highway\"=\"platform\"]{rail_mode}({b});\
+             relation[\"railway\"=\"platform\"]({b});\
+             )->.rail;(\
+             .rail;\
+             rel(bn.rail)[\"public_transport\"~\"^(stop_area|platform)$\"];\
+             rel(bw.rail)[\"public_transport\"~\"^(stop_area|platform)$\"];\
+             {roads}{water});(._;>;);out body;{routes}"
+        )
+    }
 }
 
 /// [`overpass_query`] plus what station reinforcement needs: buildings and
@@ -133,6 +169,18 @@ mod tests {
         assert!(q.contains("rel(bn.rail)[\"route\"=\"train\"]"));
         assert!(q.contains("way[\"building\"](50,8,50.1,8.1)"));
         assert!(q.ends_with("out geom;"));
+    }
+
+    #[test]
+    fn water_areas_bring_rings_but_waterway_relations_only_their_members() {
+        let q = MapLayers { water: true, ..MapLayers::default() }.query(60, (50.0, 8.0, 50.1, 8.1));
+        let (expanded, lists) = q.split_once("(._;>;);out body;").expect("expanded part");
+        assert!(expanded.contains("rel[waterway][type=multipolygon](50,8,50.1,8.1);"));
+        assert!(!expanded.contains("type!=multipolygon"));
+        assert_eq!(
+            lists,
+            "(rel[natural=water][type!=multipolygon](50,8,50.1,8.1);rel[waterway][type!=multipolygon](50,8,50.1,8.1););out body;"
+        );
     }
 
     #[test]

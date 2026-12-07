@@ -335,6 +335,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             gpu::list_gpu_adapters,
             overpass::fetch_overpass,
+            overpass::pick_region_file,
+            overpass::read_region_file,
             orm_import::import_orm,
             orm_import::count_track_nodes,
             blueprint::get_mods_dir,

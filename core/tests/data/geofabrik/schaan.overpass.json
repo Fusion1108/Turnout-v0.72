@@ -1,0 +1,394 @@
+{
+  "version": 0.6,
+  "generator": "Overpass API 0.7.62.4 2390de5a",
+  "osm3s": {
+    "timestamp_osm_base": "119012",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "node",
+  "id": 206090268,
+  "lat": 47.1662340,
+  "lon": 9.5055723
+},
+{
+  "type": "node",
+  "id": 206090269,
+  "lat": 47.1669596,
+  "lon": 9.5064920
+},
+{
+  "type": "node",
+  "id": 316511159,
+  "lat": 47.1675541,
+  "lon": 9.5070984,
+  "tags": {
+    "crossing:barrier": "double_half",
+    "operator": "ÖBB-Infrastruktur AG",
+    "railway": "level_crossing",
+    "railway:position:exact": "15.992"
+  }
+},
+{
+  "type": "node",
+  "id": 413828077,
+  "lat": 47.1683564,
+  "lon": 9.5079106,
+  "tags": {
+    "ele": "447",
+    "name": "Schaan-Vaduz",
+    "note": "H-Lst",
+    "operator": "ÖBB-Infrastruktur AG",
+    "public_transport": "stop_position",
+    "railway": "halt",
+    "railway:platform_height": "55",
+    "railway:platform_length": "100",
+    "railway:position": "15.9",
+    "railway:position:exact": "15.875",
+    "railway:ref": "Nd K1",
+    "ref": "1",
+    "train": "yes",
+    "uic_name": "Schaan-Vaduz",
+    "uic_ref": "8100482"
+  }
+},
+{
+  "type": "node",
+  "id": 1317863870,
+  "lat": 47.1667108,
+  "lon": 9.5062195
+},
+{
+  "type": "node",
+  "id": 1317863900,
+  "lat": 47.1664845,
+  "lon": 9.5059407
+},
+{
+  "type": "node",
+  "id": 1317863910,
+  "lat": 47.1694255,
+  "lon": 9.5089929
+},
+{
+  "type": "node",
+  "id": 1353606660,
+  "lat": 47.1680457,
+  "lon": 9.5076589
+},
+{
+  "type": "node",
+  "id": 1353606661,
+  "lat": 47.1682512,
+  "lon": 9.5081352
+},
+{
+  "type": "node",
+  "id": 1353606663,
+  "lat": 47.1682936,
+  "lon": 9.5080421
+},
+{
+  "type": "node",
+  "id": 1353606664,
+  "lat": 47.1684897,
+  "lon": 9.5083696
+},
+{
+  "type": "node",
+  "id": 1353606665,
+  "lat": 47.1685315,
+  "lon": 9.5082779
+},
+{
+  "type": "node",
+  "id": 1353606667,
+  "lat": 47.1687811,
+  "lon": 9.5084023
+},
+{
+  "type": "node",
+  "id": 5503513563,
+  "lat": 47.1682258,
+  "lon": 9.5078391
+},
+{
+  "type": "node",
+  "id": 5503513565,
+  "lat": 47.1684071,
+  "lon": 9.5080210
+},
+{
+  "type": "node",
+  "id": 9124497827,
+  "lat": 47.1683357,
+  "lon": 9.5080836
+},
+{
+  "type": "node",
+  "id": 9124497828,
+  "lat": 47.1683976,
+  "lon": 9.5081458
+},
+{
+  "type": "node",
+  "id": 9124497829,
+  "lat": 47.1683574,
+  "lon": 9.5082391
+},
+{
+  "type": "node",
+  "id": 9124497830,
+  "lat": 47.1682937,
+  "lon": 9.5081770
+},
+{
+  "type": "node",
+  "id": 9124497831,
+  "lat": 47.1682893,
+  "lon": 9.5081866
+},
+{
+  "type": "node",
+  "id": 9124497832,
+  "lat": 47.1683528,
+  "lon": 9.5082492
+},
+{
+  "type": "node",
+  "id": 9124497833,
+  "lat": 47.1684025,
+  "lon": 9.5081351
+},
+{
+  "type": "node",
+  "id": 9124497834,
+  "lat": 47.1683402,
+  "lon": 9.5080737
+},
+{
+  "type": "node",
+  "id": 9772348728,
+  "lat": 47.1675922,
+  "lon": 9.5071368,
+  "tags": {
+    "crossing": "traffic_signals",
+    "crossing:barrier": "double_half",
+    "railway": "crossing"
+  }
+},
+{
+  "type": "node",
+  "id": 9772348800,
+  "lat": 47.1675184,
+  "lon": 9.5070616,
+  "tags": {
+    "crossing": "traffic_signals",
+    "crossing:barrier": "double_half",
+    "railway": "crossing"
+  }
+},
+{
+  "type": "node",
+  "id": 9798887322,
+  "lat": 47.1683211,
+  "lon": 9.5082179,
+  "tags": {
+    "entrance": "yes"
+  }
+},
+{
+  "type": "node",
+  "id": 11276087295,
+  "lat": 47.1663024,
+  "lon": 9.5056801
+},
+{
+  "type": "node",
+  "id": 11276087296,
+  "lat": 47.1663937,
+  "lon": 9.5058172
+},
+{
+  "type": "node",
+  "id": 11276087297,
+  "lat": 47.1665962,
+  "lon": 9.5060822
+},
+{
+  "type": "node",
+  "id": 11276087298,
+  "lat": 47.1668360,
+  "lon": 9.5063585
+},
+{
+  "type": "node",
+  "id": 11276087299,
+  "lat": 47.1670694,
+  "lon": 9.5066049
+},
+{
+  "type": "node",
+  "id": 14044662338,
+  "lat": 47.1678951,
+  "lon": 9.5075056
+},
+{
+  "type": "node",
+  "id": 14044662339,
+  "lat": 47.1679060,
+  "lon": 9.5074824
+},
+{
+  "type": "node",
+  "id": 14044662340,
+  "lat": 47.1687920,
+  "lon": 9.5083796
+},
+{
+  "type": "node",
+  "id": 14044662341,
+  "lat": 47.1685904,
+  "lon": 9.5082080
+},
+{
+  "type": "way",
+  "id": 120790947,
+  "nodes": [
+    1353606667,
+    14044662341,
+    5503513565,
+    5503513563,
+    1353606660,
+    14044662338,
+    14044662339,
+    14044662340,
+    1353606667
+  ],
+  "tags": {
+    "bench": "yes",
+    "bin": "yes",
+    "departures_board": "timetable",
+    "lit": "yes",
+    "operator": "ÖBB-Infrastruktur AG",
+    "public_transport": "platform",
+    "railway": "platform",
+    "ref": "1",
+    "shelter": "no",
+    "surface": "asphalt",
+    "tactile_paving": "no",
+    "train": "yes"
+  }
+},
+{
+  "type": "way",
+  "id": 120790960,
+  "nodes": [
+    1317863910,
+    413828077,
+    9772348728,
+    316511159,
+    9772348800,
+    11276087299,
+    206090269,
+    11276087298,
+    1317863870,
+    11276087297,
+    1317863900,
+    11276087296,
+    11276087295,
+    206090268
+  ],
+  "tags": {
+    "electrified": "contact_line",
+    "frequency": "16.7",
+    "gauge": "1435",
+    "loading_gauge": "TSI_GC",
+    "maxspeed": "90",
+    "name": "ÖBB Feldkirch – Buchs",
+    "note": "rail in Liechtenstein operated by ÖBB!",
+    "operator": "ÖBB-Infrastruktur AG",
+    "passenger_lines": "1",
+    "railway": "rail",
+    "railway:pzb": "yes",
+    "railway:radio": "gsm-r",
+    "railway:track_class": "D2",
+    "railway:track_type": "main",
+    "railway:traffic_mode": "mixed",
+    "start_date": "1872-10-24",
+    "tracks": "1",
+    "usage": "main",
+    "voltage": "15000"
+  }
+},
+{
+  "type": "way",
+  "id": 120790967,
+  "nodes": [
+    1353606661,
+    1353606663,
+    9124497827,
+    9124497834,
+    9124497833,
+    9124497828,
+    1353606665,
+    1353606664,
+    9124497829,
+    9124497832,
+    9798887322,
+    9124497831,
+    9124497830,
+    1353606661
+  ],
+  "tags": {
+    "addr:city": "Schaan",
+    "addr:country": "LI",
+    "addr:housenumber": "5",
+    "addr:postcode": "9494",
+    "addr:street": "Postplatz",
+    "building": "train_station",
+    "building:levels": "2",
+    "image": "https://de.wikipedia.org/wiki/Bahnhof_Schaan-Vaduz#/media/Datei:Schaan-Vaduz_station.jpg",
+    "name": "Bahnhof Schaan-Vaduz",
+    "roof:levels": "1",
+    "roof:shape": "gabled",
+    "source": "Bing",
+    "wikidata": "Q801403",
+    "wikimedia_commons": "Category:Schaan-Vaduz railway station",
+    "wikipedia": "de:Bahnhof Schaan-Vaduz"
+  }
+},
+{
+  "type": "relation",
+  "id": 20442889,
+  "members": [
+    {
+      "type": "way",
+      "ref": 120790947,
+      "role": "platform"
+    },
+    {
+      "type": "node",
+      "ref": 413828077,
+      "role": "stop"
+    },
+    {
+      "type": "way",
+      "ref": 120790967,
+      "role": ""
+    }
+  ],
+  "tags": {
+    "name": "Schaan-Vaduz",
+    "operator": "ÖBB-Infrastruktur AG",
+    "public_transport": "stop_area",
+    "type": "public_transport",
+    "uic_name": "Schaan-Vaduz",
+    "uic_ref": "8100482"
+  }
+}
+
+  ]
+}
