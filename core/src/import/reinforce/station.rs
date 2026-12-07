@@ -33,6 +33,12 @@ const LINE_GAP: f64 = 15.0;
 const BOUNDARY_MARGIN: f64 = 50.0;
 /// New loops and their switches reach this far (m) past the platform, as in 2-Bypass.
 const TEMPLATE_REACH: f64 = 250.0;
+/// How far (m) along the tracks the next station in a direction is looked for.
+const TOWARD_REACH: f64 = 15_000.0;
+/// Shown when no other station lies along the tracks within `TOWARD_REACH`.
+const NO_NEXT_STATION: &str = "(지도 안에 다음 역 없음)";
+/// At most this many next stations are named where the tracks part.
+const MAX_TOWARD_NAMES: usize = 3;
 /// Platforms this much (m) shorter than L still count as L long.
 const LENGTH_TOLERANCE: f64 = 1.0;
 /// Unresolved single track this close (m) belongs to the station.
@@ -95,6 +101,8 @@ struct Look<'a> {
     platforms: Vec<&'a Stretch>,
     axis: (f64, f64),
     need: f64,
+    /// The next station along the tracks on side +1 and -1.
+    towards: [String; 2],
 }
 
 pub(super) fn analyse(inputs: &Inputs, g: &Graph, stations: &[Station], index: usize) -> StationAnalysis {
@@ -104,7 +112,8 @@ pub(super) fn analyse(inputs: &Inputs, g: &Graph, stations: &[Station], index: u
     let longest = platforms.iter().max_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start))).expect("a rail platform");
     let axis = inputs.net.routes[longest.route].geom.heading_at((longest.start + longest.end) / 2.0);
     let s = &inputs.extras.settings;
-    let look = Look { inputs, g, stations, index, platforms, axis, need: s.rail_platform_length_m + 2.0 * s.stop_margin_m };
+    let mut look = Look { inputs, g, stations, index, platforms, axis, need: s.rail_platform_length_m + 2.0 * s.stop_margin_m, towards: Default::default() };
+    look.towards = [1, -1].map(|side| look.next_along(side));
     look.run()
 }
 
@@ -412,15 +421,9 @@ impl Look<'_> {
 
     /// The nearest other station's platform the search's legs reach, and how far.
     fn next_station(&self, legs: &[Leg]) -> Option<(f64, String)> {
-        let stretches = self.inputs.stretches;
-        self.stations.iter().enumerate().filter(|(j, _)| *j != self.index).flat_map(|(_, st)| {
-            st.members.iter().map(|&i| &stretches[i]).flat_map(move |pl| legs.iter().filter_map(move |l| {
-                let (lo, hi) = (l.from.min(l.to), l.from.max(l.to));
-                if l.route != pl.route || hi < pl.start || lo > pl.end { return None; }
-                let entry = if l.to >= l.from { l.from.max(pl.start) } else { l.from.min(pl.end) };
-                Some((l.start + (entry - l.from).abs(), st.name.clone()))
-            }))
-        }).min_by(|a, b| a.0.total_cmp(&b.0))
+        legs.iter().filter_map(|l| self.station_entered(l))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(d, j)| (d, self.stations[j].name.clone()))
     }
 
     /// The station side a train on `p` heading `dir` leaves towards.
@@ -430,14 +433,50 @@ impl Look<'_> {
 
     /// The nearest station on side `s`, roughly along the station's axis.
     fn toward(&self, s: i8) -> String {
-        let c = self.stations[self.index].centre;
-        let way = (self.axis.0 * f64::from(s), self.axis.1 * f64::from(s));
-        self.stations.iter().enumerate().filter(|(j, _)| *j != self.index).filter_map(|(_, st)| {
-            let v = (st.centre.0 - c.0, st.centre.1 - c.1);
-            let along = dot(v, way);
-            let across = (v.0 * way.1 - v.1 * way.0).abs();
-            (along > 0.0 && across < along).then_some((along, st.name.clone()))
-        }).min_by(|a, b| a.0.total_cmp(&b.0)).map_or_else(|| "(지도 안에 다음 역 없음)".into(), |(_, n)| n)
+        self.towards[usize::from(s < 0)].clone()
+    }
+
+    /// The first other station on each way the tracks leaving side `s` part
+    /// into, nearest first, on tracks worked either way.
+    fn next_along(&self, s: i8) -> String {
+        let starts: Vec<Pos> = self.platforms.iter().map(|p| platform_end(p, self.route_dir(p, s), true)).collect();
+        let mut found: Vec<(f64, usize)> = [1, -1].into_iter()
+            .flat_map(|forward| self.first_stations(&self.g.search(&starts, forward, TOWARD_REACH, None).legs))
+            .collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut names: Vec<&str> = Vec::new();
+        for (_, j) in found {
+            let name = self.stations[j].name.as_str();
+            if !names.contains(&name) { names.push(name); }
+        }
+        if names.is_empty() { NO_NEXT_STATION.into() } else { names.iter().take(MAX_TOWARD_NAMES).copied().collect::<Vec<_>>().join(" / ") }
+    }
+
+    /// Other stations a search reaches with no other station before them on
+    /// the way, and how far.
+    fn first_stations(&self, legs: &[Leg]) -> Vec<(f64, usize)> {
+        let entered: Vec<Option<(f64, usize)>> = legs.iter().map(|l| self.station_entered(l)).collect();
+        let clear_before = |mut parent: Option<usize>| {
+            while let Some(i) = parent {
+                if entered[i].is_some() { return false; }
+                parent = legs[i].parent;
+            }
+            true
+        };
+        legs.iter().zip(&entered).filter_map(|(l, e)| e.filter(|_| clear_before(l.parent))).collect()
+    }
+
+    /// The nearest other station whose platform a leg runs onto, and how far.
+    fn station_entered(&self, l: &Leg) -> Option<(f64, usize)> {
+        let (lo, hi) = (l.from.min(l.to), l.from.max(l.to));
+        self.stations.iter().enumerate().filter(|(j, _)| *j != self.index).flat_map(|(j, st)| {
+            st.members.iter().map(|&i| &self.inputs.stretches[i])
+                .filter(move |pl| pl.route == l.route && hi >= pl.start && lo <= pl.end)
+                .map(move |pl| {
+                    let entry = if l.to >= l.from { l.from.max(pl.start) } else { l.from.min(pl.end) };
+                    (l.start + (entry - l.from).abs(), j)
+                })
+        }).min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
     fn label(&self, p: &Stretch) -> String {

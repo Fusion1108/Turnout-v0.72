@@ -247,3 +247,11 @@ fn where_double_track_becomes_single_the_station_says_so() {
     let s = station(&report, "분기역");
     assert!(s.rows.iter().any(|r| r.reasons.iter().any(|x| x.contains("복선·단선"))), "{s:#?}");
 }
+
+#[test]
+fn each_direction_is_named_by_the_next_station_along_the_tracks() {
+    let report = analysis(&double_line());
+    let towards = |name: &str| { let mut t: Vec<String> = station(&report, name).rows.iter().map(|r| r.toward.clone()).collect(); t.sort(); t };
+    assert_eq!(towards("대피역"), ["(지도 안에 다음 역 없음)", "통과역"], "{report:#?}");
+    assert_eq!(towards("통과역"), ["(지도 안에 다음 역 없음)", "대피역"], "{report:#?}");
+}
