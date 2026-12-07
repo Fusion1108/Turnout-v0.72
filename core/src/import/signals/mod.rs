@@ -129,6 +129,8 @@ pub(super) struct Lines<'a> {
     switches: HashMap<usize, Vec<Switch>>,
     /// Running directions of each route: +1, -1 along its node chain, or both.
     pub dirs: Vec<Vec<i8>>,
+    /// Where one-way routes of a double line run alone, worked both ways.
+    alone: HashMap<usize, Vec<single_track::Alone>>,
     left_hand: bool,
 }
 
@@ -137,11 +139,21 @@ impl<'a> Lines<'a> {
         let samples: Vec<Vec<Sample>> = (0..net.routes.len()).map(|ri| samples(net, ri)).collect();
         let dirs = net.routes.iter().zip(&samples).map(|(route, smp)| directions(route, smp, f, s)).collect();
         let switches = switch_positions(net, tracks, offsets);
-        Self { net, samples, switches, dirs, left_hand: s.left_hand_traffic }
+        let mut lines = Self { net, samples, switches, dirs, alone: HashMap::new(), left_hand: s.left_hand_traffic };
+        lines.alone = (0..net.routes.len())
+            .filter(|&ri| lines.dirs[ri].len() == 1)
+            .map(|ri| (ri, single_track::alone_stretches(&lines, ri)))
+            .filter(|(_, alone)| !alone.is_empty())
+            .collect();
+        lines
     }
 
     fn switches(&self, ri: usize) -> &[Switch] {
         self.switches.get(&ri).map_or(&[][..], Vec::as_slice)
+    }
+
+    fn alone(&self, ri: usize) -> &[single_track::Alone] {
+        self.alone.get(&ri).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -183,9 +195,8 @@ pub(super) fn direction_conflict(lines: &Lines, ri: usize, f: &Features) -> Opti
 
 /// The running directions of route `ri` at `d` alone: the one its parallel
 /// track there gives it, or both without one. A long route can be one track
-/// of a double line in one place and the other track, or single track,
-/// elsewhere, while its signals follow one direction for all of it. A route
-/// with an OSM running direction keeps it.
+/// of a double line in one place and the other track elsewhere. A route with
+/// an OSM running direction keeps it.
 pub(super) fn local_directions(lines: &Lines, ri: usize, d: f64, f: &Features) -> Vec<i8> {
     if let Some(dir) = preferred_direction(&lines.net.routes[ri], f) {
         return vec![dir];
@@ -434,7 +445,8 @@ pub(super) fn place_signals(
     let zones: Vec<Option<Zones>> = net.routes.iter().enumerate()
         .map(|(ri, route)| (signalled(route) && lines.dirs[ri].len() == 2).then(|| single_track::passing_points(lines, ri)))
         .collect();
-    let loops = single_track::loops(&zones);
+    let mut loops = single_track::loops(&zones);
+    loops.extend(lines.alone.iter().flat_map(|(&ri, alone)| alone.iter().flat_map(|a| &a.merges).map(move |m| (m.other, ri))));
     let mut plan = SignalPlan::default();
     for (ri, route) in net.routes.iter().enumerate() {
         if !signalled(route) { continue; }
@@ -495,7 +507,9 @@ fn route_placements(
         }
         (None, &[dir]) => {
             let ends = single_track::loop_ends(lines, ri, dir, loops);
-            filled(base.into_iter().chain(ends).collect(), &whole, spacing, &platforms)
+            let alone = lines.alone(ri);
+            let placed = single_track::clear_alone(base.into_iter().chain(ends).collect(), alone, dir);
+            filled(placed, &single_track::double_spans(len, dir, alone), spacing, &platforms)
         }
         _ => filled(base, &whole, spacing, &platforms),
     }

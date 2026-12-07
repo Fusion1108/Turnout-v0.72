@@ -416,6 +416,43 @@ fn single_track_is_signalled_only_at_passing_points() {
     }
 }
 
+/// A 6 km line, double from x = 100 to where its north track joins it at
+/// x = 4000 and single on to its end, with a one-platform halt on the
+/// single track.
+fn double_then_single_line() -> String {
+    let mut el = Vec::new();
+    let rail = json!({"railway": "rail", "maxspeed": "120"});
+    let main: Vec<u64> = (0..=60u32).map(|i| 5000 + u64::from(i)).collect();
+    el.extend(main.iter().map(|&id| node(id, (id - 5000) as f64 * 100.0, 0.0, &json!({}))));
+    el.push(way(1, &main, &rail));
+    let north: Vec<u64> = (1..=39u64).map(|i| 6000 + i).collect();
+    el.extend(north.iter().map(|&id| node(id, (id - 6000) as f64 * 100.0, 5.0, &json!({}))));
+    el.push(way(2, &north.into_iter().chain([5040]).collect::<Vec<_>>(), &rail));
+    let corners = [(4900.0, -4.0), (5100.0, -4.0), (5100.0, -2.0), (4900.0, -2.0)];
+    el.extend(corners.iter().enumerate().map(|(i, &(x, y))| node(7000 + i as u64, x, y, &json!({}))));
+    el.push(way(70, &[7000, 7001, 7002, 7003, 7000], &json!({"railway": "platform", "public_transport": "platform", "train": "yes"})));
+    el.push(json!({"type": "relation", "id": 71, "members": [{"type": "way", "ref": 70, "role": "platform"}],
+        "tags": {"public_transport": "stop_area", "name": "단선역"}}));
+    json!({"elements": el}).to_string()
+}
+
+#[test]
+fn where_double_track_becomes_single_signals_let_both_ways_through() {
+    const MERGE_X: f64 = 4000.0;
+    let (_, clip) = import(&double_then_single_line(), &full());
+    let sigs = placed_signals(&clip);
+    // Nothing on the single track: no train waits on it facing another.
+    let single: Vec<&Placed> = sigs.iter().filter(|s| s.main && s.x > MERGE_X + 1.0).collect();
+    assert!(single.is_empty(), "{single:?}");
+    // Westbound trains leaving it keep to the north track, eastbound ones to the south.
+    let guard = |main: bool, reads: f64| sigs.iter()
+        .any(|s| s.kind == ONE_WAY_KIND && s.main == main && s.reads == reads && (MERGE_X - 20.0..MERGE_X).contains(&s.x));
+    assert!(guard(true, -1.0), "{sigs:?}");
+    assert!(guard(false, 1.0), "{sigs:?}");
+    // The double track keeps its one direction per track.
+    assert!(sigs.iter().filter(|s| s.kind == PATH_KIND).all(|s| s.reads == if s.main { 1.0 } else { -1.0 }), "{sigs:?}");
+}
+
 /// How far (m) each branch root lies from the point its attachment names:
 /// `attached_to_t` along the parent's curve to its next node, or from its
 /// previous one at the end of its chain.

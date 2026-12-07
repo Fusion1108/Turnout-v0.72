@@ -10,19 +10,26 @@
 //! for the same track. A stop with a single platform track is no passing
 //! point and gets no signals. A stub-end station whose tracks join the line
 //! at one end is a passing point worked both ways.
+//!
+//! A route of a double line can also run alone where its parallel track ends
+//! by joining it. Its double stretches keep their one direction, and its
+//! single stretches are worked both ways with no signals inside them.
 
 use std::collections::HashSet;
 use std::ops::Range;
 
 use super::super::network::CUT_SNAP;
 
-use super::{keep_right, dedupe, Kind, Lines, Neighbour, Placement, Sample, Span, BOTH_DIRECTIONS,
+use super::{keep_right, dedupe, Kind, Lines, Neighbour, Placement, Sample, Span, Switch, BOTH_DIRECTIONS,
     PARALLEL_SAMPLE_STEP, PAST_THROAT, THROAT_REACH};
 
 /// Fewest samples beside a parallel track that make a second track.
 const MIN_ZONE_SAMPLES: usize = 2;
 /// Parallel stretches closer than this (m) belong to one passing point.
 const ZONE_MERGE_GAP: f64 = 2.0 * PARALLEL_SAMPLE_STEP;
+/// Shortest stretch (m) without a parallel track that makes a route of a
+/// double line single track there.
+const MIN_SINGLE_TRACK: f64 = 200.0;
 
 /// A passing point on a two-way route: `start..end` between its outermost
 /// switches (or the route's dead end), the one direction the route's own
@@ -58,6 +65,25 @@ impl Zone {
     }
 }
 
+/// Where a route of a double line runs alone: `from..to`, and the switches at
+/// its ends where its parallel track ends by joining it.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Alone {
+    pub from: f64,
+    pub to: f64,
+    pub merges: Vec<Merge>,
+}
+
+/// A switch where a parallel track ends by joining a route: where it sits on
+/// the route, the direction (+1/-1 along it) into the double track, and the
+/// joining route.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Merge {
+    pub d: f64,
+    pub inward: i8,
+    pub other: usize,
+}
+
 /// How a run of parallel samples ends towards one side.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Edge {
@@ -77,6 +103,61 @@ pub(super) fn passing_points(lines: &Lines, ri: usize) -> Result<Vec<Zone>, f64>
     let samples = &lines.samples[ri];
     runs(samples).into_iter()
         .filter_map(|run| zone(lines, ri, &samples[run]).transpose())
+        .collect()
+}
+
+/// Where one-way route `ri` runs alone, beside no parallel track for at least
+/// `MIN_SINGLE_TRACK` next to a switch where its parallel track ends by
+/// joining it (a crossover leaves the parallel track running on).
+pub(super) fn alone_stretches(lines: &Lines, ri: usize) -> Vec<Alone> {
+    let samples = &lines.samples[ri];
+    let runs: Vec<&[Sample]> = runs(samples).into_iter().map(|r| &samples[r]).collect();
+    (0..=runs.len())
+        .filter_map(|i| alone(lines, ri, i.checked_sub(1).map(|p| runs[p]), runs.get(i).copied()))
+        .collect()
+}
+
+/// The single stretch of route `ri` between two runs of parallel samples, or
+/// between one and the route's end.
+fn alone(lines: &Lines, ri: usize, below: Option<&[Sample]>, above: Option<&[Sample]>) -> Option<Alone> {
+    let low = below.map(|run| (run[run.len() - 1].d, merge(lines, ri, run, 1)));
+    let high = above.map(|run| (run[0].d, merge(lines, ri, run, -1)));
+    let from = low.map_or(0.0, |(d, m)| m.map_or(d, |m| m.d));
+    let to = high.map_or(lines.net.routes[ri].geom.len(), |(d, m)| m.map_or(d, |m| m.d));
+    let merges: Vec<Merge> = [low, high].into_iter().flatten().filter_map(|(_, m)| m).collect();
+    (to - from >= MIN_SINGLE_TRACK && !merges.is_empty()).then_some(Alone { from, to, merges })
+}
+
+/// The switch past the end of `run` looking `out` (+1/-1 along route `ri`)
+/// where its parallel track ends by joining the route.
+fn merge(lines: &Lines, ri: usize, run: &[Sample], out: i8) -> Option<Merge> {
+    let at = if out > 0 { run[run.len() - 1] } else { run[0] };
+    let sw = joining(lines, ri, &neighbours(run), at, out)?;
+    let other = sw.other?;
+    let len = lines.net.routes[other].geom.len();
+    let ends_there = lines.switches(other).iter().any(|s| s.other == Some(ri) && (s.d <= CUT_SNAP || s.d >= len - CUT_SNAP));
+    ends_there.then_some(Merge { d: sw.d, inward: -out, other })
+}
+
+/// `placed` with nothing left inside the single stretches `alone` of a route
+/// worked `dir` on its double stretches, and one-way signals just inside the
+/// double track at each merge, so opposing trains never meet on the single
+/// track between signals and keep to their own track on the double one.
+pub(super) fn clear_alone(placed: Vec<Placement>, alone: &[Alone], dir: i8) -> Vec<Placement> {
+    let inside = |d: f64| alone.iter().any(|a| d > a.from && d < a.to);
+    let guards = alone.iter().flat_map(|a| &a.merges)
+        .map(|m| Placement::one_way(m.d + f64::from(m.inward) * PAST_THROAT, -dir));
+    placed.into_iter().filter(|p| !inside(p.d)).chain(guards).collect()
+}
+
+/// The stretches of a route of length `len` worked `dir` outside its single
+/// stretches `alone`.
+pub(super) fn double_spans(len: f64, dir: i8, alone: &[Alone]) -> Vec<Span> {
+    let cuts: Vec<f64> = alone.iter().flat_map(|a| [a.from, a.to]).collect();
+    [0.0].into_iter().chain(cuts).chain([len]).collect::<Vec<f64>>()
+        .chunks(2)
+        .filter(|w| w[1] > w[0])
+        .map(|w| Span { from: w[0], to: w[1], dir })
         .collect()
 }
 
@@ -133,9 +214,7 @@ fn zone(lines: &Lines, ri: usize, run: &[Sample]) -> Result<Option<Zone>, f64> {
     if near.iter().any(|n| n.side != side) {
         return Err(middle);
     }
-    let mut others: Vec<usize> = near.iter().map(|n| n.route).collect();
-    others.sort_unstable();
-    others.dedup();
+    let others = neighbours(run);
     match (edge(lines, ri, &others, first, -1), edge(lines, ri, &others, last, 1)) {
         (Edge::Uncertain, _) | (_, Edge::Uncertain) => Err(middle),
         (Edge::Switch(start), Edge::Switch(end)) => {
@@ -156,17 +235,11 @@ fn zone(lines: &Lines, ri: usize, run: &[Sample]) -> Result<Option<Zone>, f64> {
 /// How the parallel stretch ends past sample `at`, looking in direction `out`
 /// (+1/-1 along the route), where its neighbours are the routes `others`.
 fn edge(lines: &Lines, ri: usize, others: &[usize], at: Sample, out: i8) -> Edge {
-    let sign = f64::from(out);
-    let ahead = |d: f64| (d - at.d) * sign;
-    let reach = |d: f64| (-PARALLEL_SAMPLE_STEP..=THROAT_REACH).contains(&ahead(d));
-    let near: Vec<_> = lines.switches(ri).iter().filter(|s| reach(s.d)).collect();
-    let joining = near.iter()
-        .filter(|s| s.other.is_some_and(|o| others.contains(&o)))
-        .max_by(|a, b| ahead(a.d).total_cmp(&ahead(b.d)));
-    if let Some(sw) = joining {
+    let reach = |d: f64| reaches((d - at.d) * f64::from(out));
+    if let Some(sw) = joining(lines, ri, others, at, out) {
         return Edge::Switch(sw.d);
     }
-    if !near.is_empty() {
+    if lines.switches(ri).iter().any(|s| reach(s.d)) {
         return Edge::Uncertain;
     }
     let route_end = if out > 0 { lines.net.routes[ri].geom.len() } else { 0.0 };
@@ -176,6 +249,28 @@ fn edge(lines: &Lines, ri: usize, others: &[usize], at: Sample, out: i8) -> Edge
     let Some(n) = at.near else { return Edge::Open };
     let neighbour_joins = lines.switches(n.route).iter().any(|s| (s.d - n.along).abs() <= THROAT_REACH);
     if neighbour_joins { Edge::Uncertain } else { Edge::Open }
+}
+
+/// The routes beside a run of samples.
+fn neighbours(run: &[Sample]) -> Vec<usize> {
+    let mut others: Vec<usize> = run.iter().filter_map(|s| s.near.map(|n| n.route)).collect();
+    others.sort_unstable();
+    others.dedup();
+    others
+}
+
+/// The outermost switch within reach past sample `at`, looking `out` (+1/-1
+/// along route `ri`), that joins one of the routes `others`.
+fn joining<'a>(lines: &'a Lines, ri: usize, others: &[usize], at: Sample, out: i8) -> Option<&'a Switch> {
+    let ahead = |d: f64| (d - at.d) * f64::from(out);
+    lines.switches(ri).iter()
+        .filter(|s| reaches(ahead(s.d)) && s.other.is_some_and(|o| others.contains(&o)))
+        .max_by(|a, b| ahead(a.d).total_cmp(&ahead(b.d)))
+}
+
+/// Whether a point `ahead` (m) of the last sample of a run lies at that end.
+fn reaches(ahead: f64) -> bool {
+    (-PARALLEL_SAMPLE_STEP..=THROAT_REACH).contains(&ahead)
 }
 
 /// The parallel tracks of a passing point are each worked one way, against
