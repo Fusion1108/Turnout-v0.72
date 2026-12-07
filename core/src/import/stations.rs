@@ -39,6 +39,8 @@ pub(super) struct StationOutput {
     pub groups: Vec<StationGroup>,
     pub buildings: Vec<Building>,
     pub reports: Vec<StationReport>,
+    /// The stretches of each station, in the order of `groups`.
+    pub members: Vec<Vec<usize>>,
 }
 
 /// Inputs shared by the station writer.
@@ -57,7 +59,7 @@ pub(super) fn build_stations(
     floor_kind: i32,
 ) -> StationOutput {
     let plans = merge_same_stations(group(stretches, idx.net, f, s), stretches, idx.net, s);
-    let mut out = StationOutput { groups: Vec::new(), buildings: Vec::new(), reports: Vec::new() };
+    let mut out = StationOutput { groups: Vec::new(), buildings: Vec::new(), reports: Vec::new(), members: Vec::new() };
     for (pi, plan) in plans.iter().enumerate() {
         let id = STATION_ID_BASE + pi as i64 + 1;
         let mut track_ids = Vec::new();
@@ -74,6 +76,7 @@ pub(super) fn build_stations(
         let name = plan.names.as_ref().map(|n| format_name(n, &s.station_name_format));
         out.reports.push(report(plan, stretches, name.clone().unwrap_or_default()));
         out.groups.push(station_group(id, name, track_ids, super::features::centroid(&points)));
+        out.members.push(plan.stretches.clone());
     }
     out
 }

@@ -65,6 +65,14 @@ pub struct StationImportSettings {
     pub left_hand_traffic: bool,
     /// Parallel tracks are spread apart by this factor (1 keeps OSM spacing).
     pub track_spacing_factor: f64,
+    /// Station reinforcement: room (m) a waiting train needs before and after
+    /// itself, on top of the rail platform length.
+    pub stop_margin_m: f64,
+    /// Stations closer than this (m) along the line may be joined by
+    /// continuous four-track (when chosen on the import screen).
+    pub joint_distance_m: f64,
+    /// Platform tracks a stub-end station needs per line it serves.
+    pub tracks_per_direction: u32,
 }
 
 impl Default for StationImportSettings {
@@ -91,6 +99,9 @@ impl Default for StationImportSettings {
             follow_osm_signals: false,
             left_hand_traffic: false,
             track_spacing_factor: 1.25,
+            stop_margin_m: 10.0,
+            joint_distance_m: 3000.0,
+            tracks_per_direction: 2,
         }
     }
 }
@@ -136,10 +147,25 @@ pub struct ImportExtras {
     /// Leave out the tracks that blueprints already built cover, so this one
     /// continues where they end.
     pub join_blueprints: bool,
+    /// Analyse every rail station for overtaking, passing and turning back
+    /// (needs `create_stations`; nothing is built yet).
+    pub reinforce: Option<ReinforceOptions>,
+    /// The selected area `(south, west, north, east)`: track ends near its
+    /// edge are where the data stops, not buffer stops.
+    pub area: Option<(f64, f64, f64, f64)>,
     pub settings: StationImportSettings,
     /// The tracks of those blueprints, read by the app when `join_blueprints` is set.
     #[serde(skip)]
     pub existing_tracks: Vec<super::Segment>,
+}
+
+/// The import screen's options under station reinforcement.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReinforceOptions {
+    /// Plan continuous four-track between stations closer than
+    /// `joint_distance_m`, not only where their new loops would overlap.
+    pub join_close_stations: bool,
 }
 
 /// What an import produced, shown to the user afterwards.
@@ -160,6 +186,8 @@ pub struct ImportReport {
     pub track_kinds: Vec<String>,
     /// Where the new tracks end short of existing blueprints' tracks, `(lat, lon)`.
     pub joints: Vec<(f64, f64)>,
+    /// Station reinforcement analysis, when it was asked for.
+    pub reinforcement: Option<super::reinforce::ReinforcementReport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

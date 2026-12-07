@@ -95,6 +95,12 @@ fn App() -> impl IntoView {
     let (join_blueprints, set_join_blueprints) = create_signal(
         utils::load_bool("join_blueprints", false)
     );
+    let (reinforce, set_reinforce) = create_signal(
+        utils::load_bool("reinforce", false)
+    );
+    let (join_close_stations, set_join_close_stations) = create_signal(
+        utils::load_bool("join_close_stations", false)
+    );
     // Persist on change
     create_effect(move |_| {
         utils::save_bool("apply_speed_limits", apply_speed_limits.get());
@@ -113,6 +119,12 @@ fn App() -> impl IntoView {
     });
     create_effect(move |_| {
         utils::save_bool("join_blueprints", join_blueprints.get());
+    });
+    create_effect(move |_| {
+        utils::save_bool("reinforce", reinforce.get());
+    });
+    create_effect(move |_| {
+        utils::save_bool("join_close_stations", join_close_stations.get());
     });
     create_effect(move |_| {
         let types = enabled_types.get();
@@ -163,6 +175,8 @@ fn App() -> impl IntoView {
                         create_stations=create_stations
                         place_signals=place_signals
                         join_blueprints=join_blueprints
+                        reinforce=reinforce
+                        join_close_stations=join_close_stations
                         set_drawer_open=set_drawer_open
                     />
                     <components::Search />
@@ -189,6 +203,10 @@ fn App() -> impl IntoView {
                                 set_place_signals=set_place_signals
                                 join_blueprints=join_blueprints
                                 set_join_blueprints=set_join_blueprints
+                                reinforce=reinforce
+                                set_reinforce=set_reinforce
+                                join_close_stations=join_close_stations
+                                set_join_close_stations=set_join_close_stations
                             />
                         </aside>
                     </Show>

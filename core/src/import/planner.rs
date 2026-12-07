@@ -16,8 +16,9 @@ use super::crossings::{find_downgrades, Downgrade};
 use super::features::{parse_features, Features};
 use super::network::{Network, CUT_SNAP, PLATFORM_GUARD};
 use super::platforms::{find_stretches, Stretch};
+use super::reinforce;
 use super::settings::{DowngradeReport, ImportExtras, ImportReport, RequiredMod, TrackSource};
-use super::signals::{place_signals, SIGNAL_LABEL};
+use super::signals::{place_signals, Lines, SIGNAL_LABEL};
 use super::stations::{build_stations, TrackIndex};
 use super::RouteData;
 
@@ -34,6 +35,8 @@ pub(super) struct Planner<'a> {
     trackpack: Option<TrackCatalog>,
     stretches: Vec<Stretch>,
     downgrades: Vec<Downgrade>,
+    /// Size and fingerprint of the OSM data, for the reinforcement analysis.
+    digest: String,
 }
 
 impl<'a> Planner<'a> {
@@ -52,7 +55,8 @@ impl<'a> Planner<'a> {
             TrackSource::Trackpack => Some(TrackCatalog::trackpack()?),
             TrackSource::Vanilla => None,
         };
-        Ok(Self { extras, features, net, trackpack, stretches: Vec::new(), downgrades: Vec::new() })
+        let digest = if extras.reinforce.is_some() { reinforce::digest(json) } else { String::new() };
+        Ok(Self { extras, features, net, trackpack, stretches: Vec::new(), downgrades: Vec::new(), digest })
     }
 
     /// Kind key for a category's track at a point of a route (Trackpack only).
@@ -94,23 +98,41 @@ impl<'a> Planner<'a> {
         let mut report = ImportReport::default();
         self.assign_kinds(tracks, &offsets, &mut parts, &mut report)?;
 
+        let mut members = Vec::new();
         if self.extras.create_stations && !self.stretches.is_empty() {
             let (floor_key, floor_kind, floor_meta) = platform_floor_kind()?;
             let idx = TrackIndex { net: &self.net, offsets: &offsets };
             let out = build_stations(&self.stretches, &idx, tracks, &self.features, &self.extras.settings, floor_key);
+            members = out.members;
             parts.station_groups = out.groups;
             parts.buildings = out.buildings;
             parts.building_kinds = vec![(floor_key, floor_kind)];
             parts.mod_metas.push(floor_meta);
             report.stations = out.reports;
         }
-        if self.extras.place_signals {
-            let plan = place_signals(&self.net, tracks, &offsets, &self.stretches, &self.features, &self.extras.settings);
+        let lines = (self.extras.place_signals || self.extras.reinforce.is_some())
+            .then(|| Lines::new(&self.net, tracks, &offsets, &self.features, &self.extras.settings));
+        if let (true, Some(lines)) = (self.extras.place_signals, &lines) {
+            let plan = place_signals(lines, tracks, &offsets, &self.stretches, &self.features, &self.extras.settings);
             parts.signals = plan.signals;
             report.signal_count = parts.signals.len();
             report.protected_single_track = plan.protected_routes;
             report.unresolved_single_track = plan.unresolved;
             report.signal_kind = SIGNAL_LABEL.to_string();
+        }
+        if let (Some(_), true, Some(lines)) = (self.extras.reinforce, self.extras.create_stations, &lines) {
+            let inputs = reinforce::Inputs {
+                net: &self.net,
+                lines,
+                features: &self.features,
+                stretches: &self.stretches,
+                groups: &parts.station_groups,
+                members: &members,
+                extras: self.extras,
+                unresolved: &report.unresolved_single_track,
+                digest: &self.digest,
+            };
+            report.reinforcement = Some(reinforce::analyse(&inputs));
         }
         Ok((parts, report))
     }

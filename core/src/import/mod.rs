@@ -25,6 +25,7 @@ mod network;
 mod overpass;
 mod planner;
 mod platforms;
+mod reinforce;
 mod settings;
 mod signals;
 mod simplify;
@@ -36,7 +37,8 @@ use planner::Planner;
 pub use catalog::{Category, TrackCatalog, TRACKPACK_SPEEDS_KMH, TRACKPACK_WORKSHOP_ID};
 pub use overpass::{is_too_heavy, merge_overpass_json, overpass_query, overpass_query_extended, parts, quarters};
 pub use join::{blueprint_lines, blueprint_segments, Segment};
-pub use settings::{DowngradeReport, ImportExtras, ImportReport, PlatformLengths, RequiredMod, StationImportSettings, StationReport, TrackSource};
+pub use reinforce::{Bottleneck, DirectionRow, ReinforcementReport, StationAnalysis};
+pub use settings::{DowngradeReport, ImportExtras, ImportReport, PlatformLengths, ReinforceOptions, RequiredMod, StationImportSettings, StationReport, TrackSource};
 use simplify::{simplify_routes, subdivide_long_segments};
 
 const MODEL_VERSION: u32 = 226;

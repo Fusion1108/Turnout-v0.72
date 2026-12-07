@@ -339,6 +339,7 @@ fn main() {
             orm_import::count_track_nodes,
             blueprint::get_mods_dir,
             blueprint::save_blueprint,
+            blueprint::save_reinforcement_csv,
             blueprint::blueprint_exists,
             blueprint::list_blueprints,
             blueprint::generate_thumbnail,

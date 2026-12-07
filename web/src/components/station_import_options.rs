@@ -49,6 +49,13 @@ const TRACK_SOURCES: &[(TrackSource, &str)] = &[
 const TRACK_SPACING_FIELD: Field<f64> =
     ("평행 선로 간격 배율", |s| s.track_spacing_factor, |s, v| s.track_spacing_factor = v);
 
+const REINFORCE_FIELDS: &[(Field<f64>, (f64, f64))] = &[
+    (("앞뒤 정차 여유 (각각)", |s| s.stop_margin_m, |s, v| s.stop_margin_m = v), (0.0, 200.0)),
+    (("연속 4선화 역간 거리", |s| s.joint_distance_m, |s, v| s.joint_distance_m = v), (500.0, 20_000.0)),
+];
+
+const TRACKS_PER_DIRECTION_RANGE: (f64, f64) = (1.0, 6.0);
+
 const LENGTH_RANGE: (f64, f64) = (10.0, 1000.0);
 const SPACING_FACTOR_RANGE: (f64, f64) = (1.0, 2.0);
 const SPACING_RANGE: (f64, f64) = (100.0, 10_000.0);
@@ -161,6 +168,11 @@ pub fn StationImportOptions(settings: ReadSignal<Settings>, set_settings: WriteS
             {SIGNAL_SPACING_FIELDS.iter().map(|&f| number_row(f, "m", SPACING_RANGE, settings, set_settings)).collect_view()}
 
             {FLAG_FIELDS.iter().map(|&f| flag_row(f, settings, set_settings)).collect_view()}
+
+            <h4>"역 보강(추월·교행·회차) 기준"</h4>
+            {REINFORCE_FIELDS.iter().map(|&(f, range)| number_row(f, "m", range, settings, set_settings)).collect_view()}
+            {number_row(("두단식 방면당 승강장 선로", |s| f64::from(s.tracks_per_direction), |s, v| s.tracks_per_direction = v.round() as u32), "선", TRACKS_PER_DIRECTION_RANGE, settings, set_settings)}
+            <p class="hint">"기준 길이 L은 위의 일반 철도 승강장 길이를 씁니다. 열차가 기다리려면 L + 앞뒤 정차 여유만큼 다른 선로와 간섭 없는 구간이 있어야 합니다."</p>
         </fieldset>
     }
 }

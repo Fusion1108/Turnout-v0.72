@@ -161,6 +161,16 @@ pub async fn count_track_nodes(
     Ok(result.as_f64().unwrap_or(0.0) as usize)
 }
 
+/// Save the station reinforcement analysis CSV beside blueprint `name`.
+pub async fn save_reinforcement_csv(name: &str, csv: &str) -> Result<String, String> {
+    let args = js_sys::Object::new();
+    set(&args, "name", name);
+    set(&args, "csv", csv);
+    invoke_obj("save_reinforcement_csv", args).await?
+        .as_string()
+        .ok_or("unexpected response".into())
+}
+
 /// Save a blueprint to the mods folder with the area `(south, west, north, east)` it was imported from.
 pub async fn save_blueprint(name: &str, data: &[u8], (s, w, n, e): (f64, f64, f64, f64)) -> Result<String, String> {
     let args = js_sys::Object::new();

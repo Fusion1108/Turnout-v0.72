@@ -123,6 +123,8 @@ pub fn Map(
     create_stations: ReadSignal<bool>,
     place_signals: ReadSignal<bool>,
     join_blueprints: ReadSignal<bool>,
+    reinforce: ReadSignal<bool>,
+    join_close_stations: ReadSignal<bool>,
     set_drawer_open: WriteSignal<bool>,
 ) -> impl IntoView {
     let map_ref = create_node_ref::<html::Div>();
@@ -503,10 +505,14 @@ pub fn Map(
         let speed = apply_speed_limits.get_untracked();
         let clip = clip_active.get_untracked();
         let tangent = tangent_mode.get_untracked();
+        let stations = create_stations.get_untracked();
         let extras = ImportExtras {
-            create_stations: create_stations.get_untracked(),
+            create_stations: stations,
             place_signals: place_signals.get_untracked(),
             join_blueprints: join_blueprints.get_untracked(),
+            reinforce: (stations && reinforce.get_untracked())
+                .then(|| ReinforceOptions { join_close_stations: join_close_stations.get_untracked() }),
+            area: Some((s, w, n, e)),
             ..ImportExtras::default()
         };
         let output = ImportOutputSignals { status: set_status, success: set_success_message, report: set_import_report };
@@ -617,8 +623,9 @@ async fn do_import(s: f64, w: f64, n: f64, e: f64, name: &str, cached_json: Opti
     set_status.set("Saving blueprint...".into());
     match crate::tauri::save_blueprint(name, &data, (s, w, n, e)).await {
         Ok(path) => {
+            let csv = save_analysis(name, &report).await;
             set_status.set("Ready".into());
-            set_success.set(Some(format!("{path}\n{node_count} / 50,000 nodes")));
+            set_success.set(Some(format!("{path}\n{node_count} / 50,000 nodes{csv}")));
             set_report.set(Some(report));
         }
         Err(err) => {
@@ -627,8 +634,18 @@ async fn do_import(s: f64, w: f64, n: f64, e: f64, name: &str, cached_json: Opti
     }
 }
 
+/// Save the station reinforcement analysis beside the blueprint; a line
+/// saying where it went (or why not), empty without an analysis.
+async fn save_analysis(name: &str, report: &ImportReport) -> String {
+    let Some(analysis) = &report.reinforcement else { return String::new() };
+    match crate::tauri::save_reinforcement_csv(name, &analysis.csv()).await {
+        Ok(path) => format!("\n역 보강 분석 CSV: {path}"),
+        Err(err) => format!("\n역 보강 분석 CSV 저장 실패: {err}"),
+    }
+}
+
 use turnout_core::geojson::{osm_json_to_geojson, analyze_overpass_json, parse_orm_link};
-use turnout_core::import::{ImportExtras, ImportReport};
+use turnout_core::import::{ImportExtras, ImportReport, ReinforceOptions};
 
 /// Listen for `import-progress` events from the backend and update the status bar.
 /// Returns a closure that removes the listener when called.

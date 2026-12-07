@@ -41,7 +41,7 @@ fn downgrade_item(d: &DowngradeReport) -> impl IntoView {
 #[component]
 pub fn ImportResult(report: ImportReport) -> impl IntoView {
     let ImportReport {
-        stations, downgrades, signal_count, signal_kind, protected_single_track, unresolved_single_track, required_mods, track_kinds, joints,
+        stations, downgrades, signal_count, signal_kind, protected_single_track, unresolved_single_track, required_mods, track_kinds, joints, reinforcement,
     } = report;
     let flagged = stations.iter().filter(|s| s.methods.contains(&GUESSED_METHOD)).count();
     view! {
@@ -78,6 +78,7 @@ pub fn ImportResult(report: ImportReport) -> impl IntoView {
                 <h3>"트랙 종류"</h3>
                 <ul>{track_kinds.into_iter().map(|k| view! { <li>{k}</li> }).collect_view()}</ul>
             })}
+            {reinforcement.map(|r| view! { <super::reinforcement_result::ReinforcementResult report=r /> })}
             <h3>"필요한 모드"</h3>
             {if required_mods.is_empty() {
                 view! { <p>"없음 (게임 기본 트랙)"</p> }.into_view()

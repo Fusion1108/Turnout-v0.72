@@ -326,6 +326,8 @@ body {
     @include sidebar-panel;
 
     li i { width: 1.2rem; text-align: center; color: var(--color-accent); }
+    li.sub-option { padding-left: calc(var(--spacing-md) + 1.2rem); }
+    li.disabled { opacity: 0.5; cursor: default; }
 
     .mode-switch {
         display: flex;

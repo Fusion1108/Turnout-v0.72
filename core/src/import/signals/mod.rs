@@ -41,12 +41,12 @@ const BEFORE_TRAILING_SWITCH: f64 = 30.0;
 const PAST_THROAT: f64 = 5.0;
 /// Switches this close to the previous one (or to the platform end) belong to
 /// the station's throat (m).
-const THROAT_REACH: f64 = 150.0;
+pub(super) const THROAT_REACH: f64 = 150.0;
 /// A train waiting before a trailing switch stands where the joining track is
 /// at least this far (center to center, m) from its own, clear of its trains.
-const FOULING_CLEARANCE: f64 = 3.5;
+pub(super) const FOULING_CLEARANCE: f64 = 3.5;
 /// Step (m) of the search for that point, up to `THROAT_REACH` from the switch.
-const FOULING_STEP: f64 = 5.0;
+pub(super) const FOULING_STEP: f64 = 5.0;
 const MIN_SIGNAL_GAP: f64 = 25.0;
 const ROUTE_END_MARGIN: f64 = 2.0;
 /// Routes shorter than this (crossovers, short links) get no signals (m).
@@ -119,16 +119,17 @@ struct Sample {
 type Zones = Result<Vec<single_track::Zone>, f64>;
 
 /// What the planner knows about every route before placing signals.
-struct Lines<'a> {
+pub(super) struct Lines<'a> {
     net: &'a Network,
     samples: Vec<Vec<Sample>>,
     switches: HashMap<usize, Vec<Switch>>,
-    dirs: Vec<Vec<i8>>,
+    /// Running directions of each route: +1, -1 along its node chain, or both.
+    pub dirs: Vec<Vec<i8>>,
     left_hand: bool,
 }
 
 impl<'a> Lines<'a> {
-    fn new(net: &'a Network, tracks: &[Track], offsets: &[usize], f: &Features, s: &StationImportSettings) -> Self {
+    pub fn new(net: &'a Network, tracks: &[Track], offsets: &[usize], f: &Features, s: &StationImportSettings) -> Self {
         let samples: Vec<Vec<Sample>> = (0..net.routes.len()).map(|ri| samples(net, ri)).collect();
         let dirs = net.routes.iter().zip(&samples).map(|(route, smp)| directions(route, smp, f, s)).collect();
         let switches = switch_positions(net, tracks, offsets);
@@ -166,6 +167,14 @@ fn directions(route: &RouteInfo, samples: &[Sample], f: &Features, s: &StationIm
 /// right-hand running the other track lies on the left of travel.
 fn keep_right(side: i8, left_hand: bool) -> i8 {
     if left_hand { -side } else { side }
+}
+
+/// The OSM running direction of route `ri` when it differs from the one the
+/// traffic side setting gives its double track.
+pub(super) fn direction_conflict(lines: &Lines, ri: usize, f: &Features) -> Option<i8> {
+    let preferred = preferred_direction(&lines.net.routes[ri], f)?;
+    let side = parallel_side(&lines.samples[ri])?;
+    (keep_right(side, lines.left_hand) != preferred).then_some(preferred)
 }
 
 fn preferred_direction(route: &RouteInfo, f: &Features) -> Option<i8> {
@@ -301,7 +310,7 @@ fn clear_of(lines: &Lines, ri: usize, sw: &Switch, dir: i8) -> f64 {
 
 /// Distance (m) from the point `d` along route `ri` to route `other`, or
 /// infinity when it is more than `FOULING_CLEARANCE` away.
-fn gap_to(net: &Network, ri: usize, d: f64, other: usize) -> f64 {
+pub(super) fn gap_to(net: &Network, ri: usize, d: f64, other: usize) -> f64 {
     let route = &net.routes[ri];
     let p = route.geom.point_at(d);
     let pad = FOULING_CLEARANCE / route.geom.scale;
@@ -394,22 +403,22 @@ fn osm_placements(route: &RouteInfo, f: &Features) -> Vec<Placement> {
 
 /// Place signals on every route and attach them to their track nodes.
 pub(super) fn place_signals(
-    net: &Network,
+    lines: &Lines,
     tracks: &mut [Track],
     offsets: &[usize],
     stretches: &[Stretch],
     f: &Features,
     s: &StationImportSettings,
 ) -> SignalPlan {
-    let lines = Lines::new(net, tracks, offsets, f, s);
+    let net = lines.net;
     let zones: Vec<Option<Zones>> = net.routes.iter().enumerate()
-        .map(|(ri, route)| (signalled(route) && lines.dirs[ri].len() == 2).then(|| single_track::passing_points(&lines, ri)))
+        .map(|(ri, route)| (signalled(route) && lines.dirs[ri].len() == 2).then(|| single_track::passing_points(lines, ri)))
         .collect();
     let loops = single_track::loops(&zones);
     let mut plan = SignalPlan::default();
     for (ri, route) in net.routes.iter().enumerate() {
         if !signalled(route) { continue; }
-        let placements = route_placements(&lines, ri, zones[ri].as_ref(), &loops, stretches, f, s);
+        let placements = route_placements(lines, ri, zones[ri].as_ref(), &loops, stretches, f, s);
         if let Some(found) = &zones[ri] {
             match found {
                 Ok(_) => plan.protected_routes += 1,

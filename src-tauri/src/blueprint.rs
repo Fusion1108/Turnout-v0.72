@@ -302,6 +302,21 @@ pub fn save_blueprint(app: tauri::AppHandle, name: String, data: Vec<u8>, area: 
     Ok(path.to_string_lossy().to_string())
 }
 
+/// The station reinforcement analysis saved beside a blueprint.
+const REINFORCEMENT_CSV: &str = "station_reinforcement.csv";
+
+/// Save the station reinforcement analysis of blueprint `name` beside it.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+pub fn save_reinforcement_csv(app: tauri::AppHandle, name: String, csv: String) -> CommandResult<String> {
+    let mods_dir = resolve_mods_dir(&app).ok_or_else(|| {
+        CommandError::NotFound("Could not find Nimby Rails mods folder. Set it in Settings.".into())
+    })?;
+    let path = mods_dir.join(sanitize_folder_name(&name)).join(REINFORCEMENT_CSV);
+    fs::write(&path, csv).map_err(|e| CommandError::Io(format!("Failed to write file: {e}")))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
 pub fn sanitize_folder_name(name: &str) -> String {
     name.trim()
         .chars()

@@ -1,0 +1,187 @@
+//! Station reinforcement analysis on synthetic lines: overtaking on double
+//! track, passing on single track, stub-end stations, and nothing changed in
+//! the written blueprint.
+
+use std::collections::HashMap;
+
+use serde_json::{json, Value};
+use turnout_core::nrc1::NrclipFile;
+use turnout_core::import::{import_orm, ImportExtras, ImportOutput, ReinforceOptions, ReinforcementReport, StationAnalysis, StationImportSettings};
+
+const LAT0: f64 = 50.1;
+const LON0: f64 = 8.6;
+const DEG_PER_M: f64 = 1.0 / 111_320.0;
+
+fn node(id: u64, east: f64, north: f64) -> Value {
+    json!({"type": "node", "id": id, "lat": LAT0 + north * DEG_PER_M, "lon": LON0 + east * DEG_PER_M / LAT0.to_radians().cos()})
+}
+
+fn way(id: u64, nodes: &[u64], tags: &Value) -> Value {
+    json!({"type": "way", "id": id, "nodes": nodes, "tags": tags})
+}
+
+fn rail() -> Value {
+    json!({"railway": "rail", "maxspeed": "160"})
+}
+
+/// A straight track of nodes `first + i` every 100 m from `x0` to `x1` at `y`.
+fn track(el: &mut Vec<Value>, id: u64, first: u64, x0: f64, x1: f64, y: f64) -> Vec<u64> {
+    let n = ((x1 - x0) / 100.0).round() as u64;
+    let ids: Vec<u64> = (0..=n).map(|i| first + i).collect();
+    el.extend(ids.iter().map(|&i| node(i, x0 + (i - first) as f64 * 100.0, y)));
+    el.push(way(id, &ids, &rail()));
+    ids
+}
+
+fn platform(el: &mut Vec<Value>, id: u64, x0: f64, x1: f64, y0: f64, y1: f64) {
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    el.extend(corners.iter().enumerate().map(|(i, &(x, y))| node(id * 10 + i as u64, x, y)));
+    let ring: Vec<u64> = (0..4).chain([0]).map(|i| id * 10 + i).collect();
+    el.push(way(id, &ring, &json!({"railway": "platform", "public_transport": "platform", "train": "yes"})));
+}
+
+fn stop_area(el: &mut Vec<Value>, id: u64, platforms: &[u64], name: &str) {
+    let members: Vec<Value> = platforms.iter().map(|p| json!({"type": "way", "ref": p, "role": "platform"})).collect();
+    el.push(json!({"type": "relation", "id": id, "members": members, "tags": {"public_transport": "stop_area", "name": name}}));
+}
+
+/// A 6 km double track (5 m apart) with two stations: "대피역" has a loop
+/// outside each main track joined at both ends, with its platforms on the
+/// loops; "통과역" has one island platform between the main tracks.
+fn double_line() -> String {
+    let mut el = Vec::new();
+    let south = track(&mut el, 1, 1000, 0.0, 6000.0, 0.0);
+    let north = track(&mut el, 2, 2000, 0.0, 6000.0, 5.0);
+    // Loops 5 m outside each main track from x = 1700 to 2500, joined at 1600 and 2600.
+    for (id, first, main, y) in [(3, 3000, &south, -5.0), (4, 4000, &north, 10.0)] {
+        let mut ids: Vec<u64> = (17..=25u64).map(|i| first + i).collect();
+        el.extend(ids.iter().map(|&i| node(i, (i - first) as f64 * 100.0, y)));
+        ids.insert(0, main[16]);
+        ids.push(main[26]);
+        el.push(way(id, &ids, &rail()));
+    }
+    platform(&mut el, 50, 1900.0, 2300.0, -9.0, -7.0);
+    platform(&mut el, 51, 1900.0, 2300.0, 12.0, 14.0);
+    stop_area(&mut el, 60, &[50, 51], "대피역");
+    platform(&mut el, 52, 4300.0, 4700.0, 1.5, 3.5);
+    stop_area(&mut el, 61, &[52], "통과역");
+    json!({"elements": el}).to_string()
+}
+
+/// A 6 km single track with a 700 m passing loop at "교행역" (platform on
+/// the loop) and a one-track stop "간이역", ending at the stub "종착역".
+fn single_line() -> String {
+    let mut el = Vec::new();
+    let main = track(&mut el, 1, 5000, 0.0, 6000.0, 0.0);
+    let mut loop_ids: Vec<u64> = (28..=33u64).map(|i| 6000 + i).collect();
+    el.extend(loop_ids.iter().map(|&i| node(i, (i - 6000) as f64 * 100.0, 5.0)));
+    loop_ids.insert(0, main[27]);
+    loop_ids.push(main[34]);
+    el.push(way(2, &loop_ids, &rail()));
+    platform(&mut el, 70, 2950.0, 3150.0, 7.0, 9.0);
+    stop_area(&mut el, 80, &[70], "교행역");
+    platform(&mut el, 71, 900.0, 1100.0, -4.0, -2.0);
+    stop_area(&mut el, 81, &[71], "간이역");
+    platform(&mut el, 72, 5600.0, 5990.0, -4.0, -2.0);
+    stop_area(&mut el, 82, &[72], "종착역");
+    json!({"elements": el}).to_string()
+}
+
+fn extras(reinforce: bool) -> ImportExtras {
+    ImportExtras {
+        create_stations: true,
+        place_signals: true,
+        reinforce: reinforce.then(ReinforceOptions::default),
+        settings: StationImportSettings::default(),
+        ..ImportExtras::default()
+    }
+}
+
+fn import(json: &str, extras: &ImportExtras) -> ImportOutput {
+    let types = vec!["rail".to_string()];
+    import_orm(json, "test", &types, true, None, false, &HashMap::new(), extras, &|_| {}).expect("import succeeds")
+}
+
+fn analysis(json: &str) -> ReinforcementReport {
+    import(json, &extras(true)).report.reinforcement.expect("analysis asked for")
+}
+
+fn station<'a>(report: &'a ReinforcementReport, name: &str) -> &'a StationAnalysis {
+    report.stations.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name} in {:?}", report.stations.iter().map(|s| &s.name).collect::<Vec<_>>()))
+}
+
+fn statuses(s: &StationAnalysis) -> Vec<&str> {
+    s.rows.iter().map(|r| r.status.as_str()).collect()
+}
+
+#[test]
+fn loops_beside_both_main_tracks_let_trains_overtake_both_ways() {
+    let report = analysis(&double_line());
+    let bypass = station(&report, "대피역");
+    assert_eq!((bypass.section.as_str(), bypass.shape.as_str()), ("복선", "통과식"), "{bypass:#?}");
+    assert_eq!(statuses(bypass), vec!["추월 가능", "추월 가능"], "{bypass:#?}");
+    assert!(bypass.rows.iter().all(|r| r.plan == "그대로" && r.waiting_m.is_some_and(|w| w >= 382.0)), "{bypass:#?}");
+    assert!(bypass.rows.iter().all(|r| r.toward == "통과역" || r.toward.starts_with('(')), "{bypass:#?}");
+}
+
+#[test]
+fn an_island_platform_on_the_main_tracks_needs_a_loop_each_way() {
+    let report = analysis(&double_line());
+    let plain = station(&report, "통과역");
+    assert_eq!(plain.section, "복선", "{plain:#?}");
+    assert!(plain.rows.len() == 2 && plain.rows.iter().all(|r| r.status.starts_with("추월 불가") && r.shortfalls == ["선로 수 부족"]), "{plain:#?}");
+    assert!(plain.rows.iter().all(|r| r.template.starts_with("2-Bypass") && r.reasons.iter().any(|x| x == "건물 충돌 미검사")), "{plain:#?}");
+    assert_eq!(report.unmet.len(), 2);
+}
+
+#[test]
+fn single_track_stations_are_passing_points_only_with_a_loop() {
+    let report = analysis(&single_line());
+    let loop_station = station(&report, "교행역");
+    assert_eq!(loop_station.section, "단선", "{loop_station:#?}");
+    assert_eq!(statuses(loop_station), vec!["교행 가능"], "{loop_station:#?}");
+    let halt = station(&report, "간이역");
+    assert_eq!(statuses(halt), vec!["교행 불가 (교행선 없음)"], "{halt:#?}");
+    assert!(halt.rows[0].template.starts_with("Standard Island"));
+}
+
+#[test]
+fn a_single_track_stub_end_gets_no_new_tracks() {
+    let report = analysis(&single_line());
+    let end = station(&report, "종착역");
+    assert_eq!(end.shape, "두단식", "{end:#?}");
+    assert_eq!(end.rows.len(), 1, "{end:#?}");
+    assert!(end.rows[0].rule.starts_with("(1)") && end.rows[0].plan.starts_with("증설 안 함"), "{end:#?}");
+}
+
+/// The written tracks, signals and stations, in an order independent of
+/// how the import happened to number them (rounded to centimetres).
+fn layout(out: &ImportOutput) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let clip = NrclipFile::from_bytes(&out.bytes).expect("reads back").collections.into_iter().flat_map(|c| c.clips).next().expect("clip");
+    let at = |id: i64| clip.tracks.iter().find(|t| t.node_id == id).map_or((0.0, 0.0), |t| (t.x, t.y));
+    let sorted = |mut v: Vec<String>| { v.sort(); v };
+    let tracks = sorted(clip.tracks.iter().map(|t| format!("{:.2} {:.2} {} {} {}", t.x, t.y, t.track_type, t.layer, t.station_group_id != 0)).collect());
+    let signals = sorted(clip.signals.iter().map(|s| { let p = at(s.pos_track_id); format!("{:.2} {:.2} {:.3} {} {:?}", p.0, p.1, s.pos_t, s.kind, s.dir_a) }).collect());
+    let stations = sorted(clip.station_groups.iter().map(|g| format!("{} {}", g.name, g.track_ids.len())).collect());
+    (tracks, signals, stations)
+}
+
+#[test]
+fn the_analysis_changes_nothing_in_the_blueprint() {
+    for json in [double_line(), single_line()] {
+        let off = import(&json, &extras(false));
+        let on = import(&json, &extras(true));
+        assert!(off.report.reinforcement.is_none());
+        assert_eq!(layout(&off), layout(&on));
+    }
+}
+
+#[test]
+fn the_csv_has_the_basis_and_a_row_per_direction() {
+    let report = analysis(&double_line());
+    let csv = report.csv();
+    assert!(csv.contains("# 건물: 건물 충돌 미검사"));
+    let rows: usize = report.stations.iter().map(|s| s.rows.len()).sum();
+    assert_eq!(csv.lines().filter(|l| !l.starts_with('#') && !l.starts_with('\u{feff}')).count(), rows + 1);
+}
+

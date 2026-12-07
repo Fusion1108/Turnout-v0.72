@@ -1,0 +1,512 @@
+//! The analysis of one station: its shape and section from the tracks around
+//! it, then one row per direction (double track), one for passing (single
+//! track) and one for its stub-end part.
+
+use crate::types::StationGroup;
+
+use super::super::catalog::Category;
+use super::super::geometry::dist;
+use super::super::network::Network;
+use super::super::platforms::Stretch;
+use super::super::signals::direction_conflict;
+use super::graph::{dot, Graph, Leg, Pos};
+use super::passing::{check, middle, platform_end, point, Check};
+use super::report::{DirectionRow, StationAnalysis};
+use super::{lat_lon, Inputs, STATUS_NO_OVERTAKING, STATUS_PASSING};
+
+pub(super) const SECTION_DOUBLE: &str = "복선";
+pub(super) const SECTION_SINGLE: &str = "단선";
+pub(super) const SECTION_UNCERTAIN: &str = "불확실";
+const SHAPE_THROUGH: &str = "통과식";
+const SHAPE_STUB: &str = "두단식";
+const SHAPE_MIXED: &str = "혼합형";
+pub(super) const SHAPE_UNKNOWN: &str = "판정 불가";
+/// The line around a station is read this far (m) past its platforms.
+const PROBE_BEYOND: f64 = 500.0;
+/// Tracks this far (m) to either side of a probe belong to the line there.
+const PROBE_HALF_WIDTH: f64 = 30.0;
+/// Tracks this aligned with a probe's heading run along the line.
+const ALIGNED_COS: f64 = 0.9;
+/// Tracks closer than this (m) belong to one line.
+const LINE_GAP: f64 = 15.0;
+/// Track ends closer than this (m) to the selected area's edge are where the data stops.
+const BOUNDARY_MARGIN: f64 = 50.0;
+/// New loops and their switches reach this far (m) past the platform, as in 2-Bypass.
+const TEMPLATE_REACH: f64 = 250.0;
+/// Platforms this much (m) shorter than L still count as L long.
+const LENGTH_TOLERANCE: f64 = 1.0;
+/// Unresolved single track this close (m) belongs to the station.
+const UNRESOLVED_NEAR: f64 = 500.0;
+const METERS_PER_DEGREE: f64 = 111_320.0;
+const BRANCH_SPEED: &str = "추정 ≈110 km/h (템플릿 Medium speed 분기 곡선반경 ≈970–1040 m, 실제 선로 종류에서도 반경 같음) — 미검증";
+const SPACE_UNCHECKED: &str = "미검증 (도로·물 조회 전)";
+const BUILDINGS_UNCHECKED: &str = "건물 충돌 미검사";
+const NEW_SIGNALS: &str = "새 분기 앞 진입 신호·새 선로 출발 신호·일방통행 신호 추가, 이어지는 본선 신호 재배치 필요 (3단계에서 계산)";
+
+/// A station of the import as the analysis sees it.
+pub(super) struct Station {
+    pub name: String,
+    pub members: Vec<usize>,
+    pub centre: (f64, f64),
+}
+
+impl Station {
+    pub fn new(group: &StationGroup, members: Vec<usize>) -> Self {
+        Self { name: group.name.clone(), members, centre: group.position.unwrap_or_default() }
+    }
+}
+
+/// How a platform track continues past one end.
+#[derive(Debug, Clone, Copy)]
+enum End {
+    Open(Pos),
+    Dead,
+    Boundary,
+}
+
+/// A track of the line beside a probe, and the ways trains may run on it
+/// (away from the station, towards it).
+#[derive(Debug, Clone, Copy)]
+struct Approach {
+    route: usize,
+    point: (f64, f64),
+    outward: bool,
+    inward: bool,
+}
+
+struct Look<'a> {
+    inputs: &'a Inputs<'a>,
+    g: &'a Graph<'a>,
+    stations: &'a [Station],
+    index: usize,
+    platforms: Vec<&'a Stretch>,
+    axis: (f64, f64),
+    need: f64,
+}
+
+pub(super) fn analyse(inputs: &Inputs, g: &Graph, stations: &[Station], index: usize) -> StationAnalysis {
+    let platforms: Vec<&Stretch> = stations[index].members.iter().map(|&i| &inputs.stretches[i])
+        .filter(|s| s.category == Category::Rail)
+        .collect();
+    let longest = platforms.iter().max_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start))).expect("a rail platform");
+    let axis = inputs.net.routes[longest.route].geom.heading_at((longest.start + longest.end) / 2.0);
+    let s = &inputs.extras.settings;
+    let look = Look { inputs, g, stations, index, platforms, axis, need: s.rail_platform_length_m + 2.0 * s.stop_margin_m };
+    look.run()
+}
+
+impl Look<'_> {
+    fn run(&self) -> StationAnalysis {
+        let station = &self.stations[self.index];
+        let (lat, lon) = lat_lon(station.centre);
+        let ends: Vec<[End; 2]> = self.platforms.iter().map(|p| [1, -1].map(|s| self.end(p, s))).collect();
+        let open = |e: &End| !matches!(e, End::Dead);
+        let through: Vec<&Stretch> = self.platforms.iter().zip(&ends).filter(|(_, e)| open(&e[0]) && open(&e[1])).map(|(p, _)| *p).collect();
+        let stubs: Vec<(&Stretch, i8)> = self.platforms.iter().zip(&ends).filter_map(|(p, e)| match (open(&e[0]), open(&e[1])) {
+            (true, false) => Some((*p, 1)),
+            (false, true) => Some((*p, -1)),
+            _ => None,
+        }).collect();
+        // A side where a track runs off the data cannot be read.
+        let cut = [0, 1].map(|k| ends.iter().any(|e| matches!(e[k], End::Boundary)));
+        let shape = match (through.len(), stubs.len()) {
+            (t, 0) if t == self.platforms.len() => SHAPE_THROUGH,
+            (0, n) if n == self.platforms.len() => SHAPE_STUB,
+            (t, n) if t + n == self.platforms.len() => SHAPE_MIXED,
+            _ => SHAPE_UNKNOWN,
+        };
+        let sides = [1i8, -1].map(|s| self.approaches(&ends, s));
+        let open_sides: Vec<usize> = (0..2).filter(|&k| !sides[k].is_empty() || cut[k]).collect();
+        let section = match open_sides.as_slice() {
+            _ if open_sides.iter().any(|&k| cut[k]) => SECTION_UNCERTAIN,
+            [a, b] => same(side_section(&sides[*a]), side_section(&sides[*b])),
+            [a] => side_section(&sides[*a]),
+            _ => SECTION_UNCERTAIN,
+        };
+        let rows = if shape == SHAPE_UNKNOWN {
+            vec![self.unknown_row("데이터 부족 (양끝이 막힌 승강장 선로)")]
+        } else {
+            let mut rows = if through.is_empty() { Vec::new() } else if cut.contains(&true) {
+                vec![self.unknown_row("경계 걸림 (선로가 받은 지도 밖으로 이어짐)")]
+            } else {
+                self.through_rows(&through, section)
+            };
+            if let Some(stub_side) = stubs.first().map(|s| s.1) {
+                let k = usize::from(stub_side < 0);
+                let parts: Vec<&Stretch> = stubs.iter().map(|s| s.0).collect();
+                rows.push(if cut[k] {
+                    self.unknown_row("경계 걸림 (방면 수를 셀 수 없음)")
+                } else {
+                    self.stub_row(&parts, stub_side, &sides[k])
+                });
+            }
+            rows
+        };
+        StationAnalysis {
+            name: station.name.clone(),
+            lat,
+            lon,
+            section: section.to_string(),
+            shape: shape.to_string(),
+            approaches: open_sides.iter().filter(|&&k| !cut[k]).map(|&k| line_count(self.inputs.net, &sides[k])).sum(),
+            platform_tracks: self.platforms.len(),
+            lengths_m: self.platforms.iter().map(|p| (p.end - p.start).round()).collect(),
+            conflict: self.conflict(),
+            rows,
+        }
+    }
+
+    /// The way along platform `p`'s route that points to side `s` of the station.
+    fn route_dir(&self, p: &Stretch, s: i8) -> i8 {
+        let h = self.inputs.net.routes[p.route].geom.heading_at((p.start + p.end) / 2.0);
+        if dot(h, self.axis) * f64::from(s) >= 0.0 { 1 } else { -1 }
+    }
+
+    fn end(&self, p: &Stretch, s: i8) -> End {
+        let (reached, ended) = self.g.straight_ahead(platform_end(p, self.route_dir(p, s), true), PROBE_BEYOND);
+        let inside = self.inside(point(self.inputs.net, reached));
+        match (ended, inside) {
+            (true, true) => End::Dead,
+            (true, false) => End::Boundary,
+            (false, _) => End::Open(reached),
+        }
+    }
+
+    /// The point lies inside the selected area, clear of its edge.
+    fn inside(&self, p: (f64, f64)) -> bool {
+        let Some((south, west, north, east)) = self.inputs.extras.area else { return true };
+        let (lat, lon) = lat_lon(p);
+        let dlat = BOUNDARY_MARGIN / METERS_PER_DEGREE;
+        let dlon = dlat / lat.to_radians().cos();
+        lat > south + dlat && lat < north - dlat && lon > west + dlon && lon < east - dlon
+    }
+
+    /// The tracks of the line on side `s`, beside the probes there.
+    fn approaches(&self, ends: &[[End; 2]], s: i8) -> Vec<Approach> {
+        let k = usize::from(s < 0);
+        let mut found: Vec<Approach> = Vec::new();
+        for e in ends {
+            let End::Open(pos) = e[k] else { continue };
+            for a in self.beside(pos) {
+                if !found.iter().any(|f| f.route == a.route) {
+                    found.push(a);
+                }
+            }
+        }
+        found
+    }
+
+    fn beside(&self, pos: Pos) -> Vec<Approach> {
+        let net = self.inputs.net;
+        let p0 = point(net, pos);
+        let heading = self.g.heading(pos);
+        let pad = PROBE_HALF_WIDTH / net.routes[pos.route].geom.scale;
+        net.grid.query((p0.0 - pad, p0.1 - pad, p0.0 + pad, p0.1 + pad)).into_iter().filter_map(|(oi, seg)| {
+            let route = &net.routes[oi];
+            let proj = route.geom.project_seg(p0, seg);
+            let along = dot(route.geom.heading_at(proj.along), heading);
+            let fits = proj.offset <= PROBE_HALF_WIDTH && along.abs() >= ALIGNED_COS && route.attrs_at(proj.along).category == Category::Rail;
+            fits.then(|| {
+                let sign = if along > 0.0 { 1 } else { -1 };
+                Approach { route: oi, point: route.geom.point_at(proj.along), outward: self.g.allows(oi, sign), inward: self.g.allows(oi, -sign) }
+            })
+        }).collect()
+    }
+
+    fn through_rows(&self, through: &[&Stretch], section: &str) -> Vec<DirectionRow> {
+        match section {
+            SECTION_DOUBLE => [1, -1].map(|s| self.overtaking_row(through, s)).to_vec(),
+            SECTION_SINGLE => vec![self.passing_row(through)],
+            _ => vec![self.unknown_row("구조 불확실")],
+        }
+    }
+
+    /// Platforms of `through` trains can stop at heading to side `s`, with their way along the route.
+    fn stopping(&self, through: &[&Stretch], s: Option<i8>) -> Vec<(Stretch, i8)> {
+        through.iter().flat_map(|p| [1i8, -1].into_iter().filter_map(move |s2| {
+            let dir = self.route_dir(p, s2);
+            (s.is_none_or(|s| s == s2) && self.g.allows(p.route, dir)).then_some(((*p).clone(), dir))
+        })).collect()
+    }
+
+    fn overtaking_row(&self, through: &[&Stretch], s: i8) -> DirectionRow {
+        let toward = self.toward(s);
+        let candidates = self.stopping(through, Some(s));
+        let checks: Vec<(Stretch, i8, Check)> = candidates.into_iter().map(|(p, dir)| { let c = check(self.g, &p, dir, false); (p, dir, c) }).collect();
+        let fits = |p: &Stretch, c: &Check| p.end - p.start >= self.length() - LENGTH_TOLERANCE && c.waiting >= self.need;
+        let waiting = checks.iter().map(|c| c.2.waiting).fold(None, |m: Option<f64>, w| Some(m.map_or(w, |m| m.max(w))));
+        let base = DirectionRow { toward: toward.clone(), waiting_m: waiting.map(f64::round), rule: "(2) 복선 통과식 역".into(), ..DirectionRow::default() };
+        if let Some((p, dir, c)) = checks.iter().find(|(p, _, c)| c.bypass.is_some() && fits(p, c)) {
+            let legs = &c.bypass.as_ref().expect("checked").0;
+            return self.kept(DirectionRow {
+                status: "추월 가능".into(),
+                waiting_m: Some(c.waiting.round()),
+                rb_stop: self.stop_text(p, *dir, &toward),
+                fast_path: self.way_text(legs),
+                fast_stop: self.fast_stop(legs),
+                ..base
+            });
+        }
+        if checks.iter().any(|c| c.2.bypass.is_some()) {
+            return self.too_short(DirectionRow { status: format!("{STATUS_NO_OVERTAKING} (유효 길이 부족)"), ..base });
+        }
+        let status = if checks.is_empty() { "(이 방향 정차 승강장 없음)" } else { "(대피선 없음)" };
+        let joint = checks.first().and_then(|(p, dir, _)| self.joint(p, *dir));
+        let template = if joint.is_some() { "4-Bypass 부분 적용 — 이 방향 연속 대피선만 (연속 4선)" } else { "2-Bypass — 이 방향 부본선 1선과 분기 2개만" };
+        let mut row = DirectionRow {
+            status: format!("{STATUS_NO_OVERTAKING} {status}"),
+            shortfalls: vec!["선로 수 부족".into()],
+            template: template.into(),
+            plan: "이 방향에 부본선 1선 추가 (3단계에서 건설)".into(),
+            ..base
+        };
+        if let Some(j) = joint {
+            row.rule = "(2) 복선 통과식 역 + (3) 이웃 역 공동 설계".into();
+            row.plan = format!("{} — {j}", row.plan);
+        }
+        self.planned(row, through)
+    }
+
+    fn passing_row(&self, through: &[&Stretch]) -> DirectionRow {
+        let checks: Vec<(Stretch, i8, Check)> = self.stopping(through, None).into_iter().map(|(p, dir)| { let c = check(self.g, &p, dir, true); (p, dir, c) }).collect();
+        let fits = |p: &Stretch, c: &Check| {
+            let room = c.bypass.as_ref().map_or(0.0, |b| b.1);
+            p.end - p.start >= self.length() - LENGTH_TOLERANCE && c.waiting >= self.need && room >= self.need
+        };
+        let base = DirectionRow { toward: "양방향".into(), rule: "(4) 단선 구간의 역".into(), ..DirectionRow::default() };
+        if let Some((p, dir, c)) = checks.iter().find(|(p, _, c)| c.bypass.is_some() && fits(p, c)) {
+            let legs = &c.bypass.as_ref().expect("checked").0;
+            return self.kept(DirectionRow {
+                status: STATUS_PASSING.into(),
+                waiting_m: Some(c.waiting.round()),
+                rb_stop: self.stop_text(p, *dir, &self.toward(self.side_of(p, *dir))),
+                fast_path: format!("맞은편 열차: {}", self.way_text(legs)),
+                fast_stop: "-".into(),
+                ..base
+            });
+        }
+        let waiting = checks.iter().map(|c| c.2.waiting).fold(0.0, f64::max);
+        if checks.iter().any(|c| c.2.bypass.is_some()) {
+            return self.too_short(DirectionRow { status: "교행 불가 (유효 길이 부족)".into(), waiting_m: Some(waiting.round()), ..base });
+        }
+        self.planned(DirectionRow {
+            status: "교행 불가 (교행선 없음)".into(),
+            waiting_m: Some(waiting.round()),
+            shortfalls: vec!["선로 수 부족".into()],
+            template: "Standard Island + 양끝 단선↔2선 분기 (2-Bypass 분기 모양 차용)".into(),
+            plan: "교행선 1선과 분기 2개 추가해 2선 교행역으로 (3단계에서 건설)".into(),
+            ..base
+        }, through)
+    }
+
+    fn stub_row(&self, stubs: &[&Stretch], open: i8, approaches: &[Approach]) -> DirectionRow {
+        let lines = line_count(self.inputs.net, approaches);
+        let per = self.inputs.extras.settings.tracks_per_direction as usize;
+        let (needed, current) = (lines * per, stubs.len());
+        let base = DirectionRow { toward: self.toward(open), terminus: Some((lines, needed, current)), rule: "(5) 두단식 역".into(), ..DirectionRow::default() };
+        if side_section(approaches) == SECTION_SINGLE {
+            return self.kept(DirectionRow { status: "두단식 (단선 종착역)".into(), rule: "(1) 단선 종착역은 선로를 늘리지 않음".into(), plan: "증설 안 함 (단선 보호 신호 조정만 허용)".into(), ..base });
+        }
+        if current >= needed {
+            return self.kept(DirectionRow { status: "두단식 기준 충족".into(), ..base });
+        }
+        let row = DirectionRow {
+            status: "두단식 승강장 선로 부족".into(),
+            shortfalls: vec!["선로 수 부족".into()],
+            template: "템플릿 없음 — 2-Bypass 분기 모양과 선로 간격으로 생성".into(),
+            plan: format!("승강장 선로 {}선 추가, 해당 방면 본선에 다른 방면과 교차 없이 연결 (3단계에서 연결 가능 여부 확인)", needed - current),
+            ..base
+        };
+        self.planned(row, stubs)
+    }
+
+    fn unknown_row(&self, reason: &str) -> DirectionRow {
+        DirectionRow {
+            toward: "-".into(),
+            status: "판정 불가".into(),
+            rule: "분석만 (자동 건설 안 함)".into(),
+            plan: "만들지 않음".into(),
+            reasons: vec![reason.to_string()],
+            signals: self.signals().0,
+            ..DirectionRow::default()
+        }
+    }
+
+    /// A row whose station stays as it is.
+    fn kept(&self, mut row: DirectionRow) -> DirectionRow {
+        let (signals, short) = self.signals();
+        row.signals = signals;
+        if short { row.shortfalls.push("신호 구성 부족".into()); }
+        if row.plan.is_empty() { row.plan = "그대로".into(); }
+        if row.template.is_empty() { row.template = "-".into(); }
+        row.branch_speed = "-".into();
+        row
+    }
+
+    /// A row of a station whose tracks suffice but are too short: kept as it is.
+    fn too_short(&self, row: DirectionRow) -> DirectionRow {
+        self.kept(DirectionRow {
+            shortfalls: vec!["유효 길이 부족".into()],
+            rule: "(1) 보존 — 선로 수는 충분, 길이만 부족".into(),
+            plan: "그대로 (선로를 늘리지 않음)".into(),
+            reasons: vec!["기존 시설 길이 부족".into()],
+            ..row
+        })
+    }
+
+    /// A row with something to build: the checks it still needs.
+    fn planned(&self, mut row: DirectionRow, platforms: &[&Stretch]) -> DirectionRow {
+        row.branch_speed = BRANCH_SPEED.into();
+        row.signals = NEW_SIGNALS.into();
+        row.reasons.extend([SPACE_UNCHECKED.to_string(), BUILDINGS_UNCHECKED.to_string()]);
+        if platforms.iter().any(|p| self.reaches_edge(p)) {
+            row.reasons.insert(0, "경계 걸림".into());
+            row.plan = "만들지 않음 (지도 경계에 걸림)".into();
+        }
+        row
+    }
+
+    /// New tracks beside `p` would run past the end of the data.
+    fn reaches_edge(&self, p: &Stretch) -> bool {
+        [1, -1].into_iter().any(|s| {
+            let (reached, ended) = self.g.straight_ahead(platform_end(p, self.route_dir(p, s), true), TEMPLATE_REACH);
+            ended || !self.inside(point(self.inputs.net, reached))
+        })
+    }
+
+    /// Why a new loop beside `p` (trains heading `dir`) must be planned with
+    /// the next station: their switches would overlap, or (when chosen) they
+    /// are close.
+    fn joint(&self, p: &Stretch, dir: i8) -> Option<String> {
+        let s = &self.inputs.extras.settings;
+        let close = if self.inputs.extras.reinforce.is_some_and(|r| r.join_close_stations) { s.joint_distance_m } else { 0.0 };
+        let reach = close.max(2.0 * TEMPLATE_REACH);
+        let found = self.g.search(&[platform_end(p, dir, true)], 1, reach, None);
+        let (gap, name) = self.next_station(&found.legs)?;
+        if gap < 2.0 * TEMPLATE_REACH {
+            Some(format!("{name}까지 {gap:.0} m: 새 분기부가 겹쳐 공동 설계"))
+        } else {
+            (gap < close).then(|| format!("{name}까지 {gap:.0} m: 연속 4선화 옵션으로 공동 설계"))
+        }
+    }
+
+    /// The nearest other station's platform the search's legs reach, and how far.
+    fn next_station(&self, legs: &[Leg]) -> Option<(f64, String)> {
+        let stretches = self.inputs.stretches;
+        self.stations.iter().enumerate().filter(|(j, _)| *j != self.index).flat_map(|(_, st)| {
+            st.members.iter().map(|&i| &stretches[i]).flat_map(move |pl| legs.iter().filter_map(move |l| {
+                let (lo, hi) = (l.from.min(l.to), l.from.max(l.to));
+                if l.route != pl.route || hi < pl.start || lo > pl.end { return None; }
+                let entry = if l.to >= l.from { l.from.max(pl.start) } else { l.from.min(pl.end) };
+                Some((l.start + (entry - l.from).abs(), st.name.clone()))
+            }))
+        }).min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    /// The station side a train on `p` heading `dir` leaves towards.
+    fn side_of(&self, p: &Stretch, dir: i8) -> i8 {
+        if self.route_dir(p, 1) == dir { 1 } else { -1 }
+    }
+
+    /// The nearest station on side `s`, roughly along the station's axis.
+    fn toward(&self, s: i8) -> String {
+        let c = self.stations[self.index].centre;
+        let way = (self.axis.0 * f64::from(s), self.axis.1 * f64::from(s));
+        self.stations.iter().enumerate().filter(|(j, _)| *j != self.index).filter_map(|(_, st)| {
+            let v = (st.centre.0 - c.0, st.centre.1 - c.1);
+            let along = dot(v, way);
+            let across = (v.0 * way.1 - v.1 * way.0).abs();
+            (along > 0.0 && across < along).then_some((along, st.name.clone()))
+        }).min_by(|a, b| a.0.total_cmp(&b.0)).map_or_else(|| "(지도 안에 다음 역 없음)".into(), |(_, n)| n)
+    }
+
+    fn label(&self, p: &Stretch) -> String {
+        let k = self.platforms.iter().position(|q| q.route == p.route && q.start == p.start).map_or(0, |k| k + 1);
+        match &self.inputs.net.routes[p.route].attrs_at((p.start + p.end) / 2.0).track_ref {
+            Some(r) => format!("{k}번 승강장 (선로 {r})"),
+            None => format!("{k}번 승강장"),
+        }
+    }
+
+    fn stop_text(&self, p: &Stretch, dir: i8, toward: &str) -> String {
+        let (lat, lon) = lat_lon(point(self.inputs.net, platform_end(p, dir, true)));
+        format!("{} · {lat:.5}, {lon:.5}에 정차 · {toward} 방향", self.label(p))
+    }
+
+    fn way_text(&self, legs: &[Leg]) -> String {
+        let Some(at) = middle(legs) else { return "-".into() };
+        let (lat, lon) = lat_lon(point(self.inputs.net, at));
+        match &self.inputs.net.routes[at.route].attrs_at(at.d).track_ref {
+            Some(r) => format!("선로 {r} ({lat:.5}, {lon:.5})"),
+            None => format!("옆 선로 ({lat:.5}, {lon:.5})"),
+        }
+    }
+
+    /// Where a fast train stopping here would stop: a platform on its own way, if any.
+    fn fast_stop(&self, legs: &[Leg]) -> String {
+        self.platforms.iter().find(|p| legs.iter().any(|l| l.route == p.route && l.from.min(l.to) < p.end && l.from.max(l.to) > p.start))
+            .map_or_else(|| "통과 경로에 승강장 없음 — RB와 같은 승강장".into(), |p| self.label(p))
+    }
+
+    /// The signal state, and whether it falls short.
+    fn signals(&self) -> (String, bool) {
+        if !self.inputs.extras.place_signals {
+            return ("신호 자동 배치 꺼짐 — 신호 없음".into(), true);
+        }
+        let (lat, lon) = lat_lon(self.stations[self.index].centre);
+        let near = self.inputs.unresolved.iter().any(|&(a, b)| {
+            dist((a * METERS_PER_DEGREE, b * METERS_PER_DEGREE * lat.to_radians().cos()), (lat * METERS_PER_DEGREE, lon * METERS_PER_DEGREE * lat.to_radians().cos())) <= UNRESOLVED_NEAR
+        });
+        if near {
+            ("단선 교착 방지 미해결 — 예전 양방향 신호 유지".into(), true)
+        } else {
+            ("자동 배치 신호 그대로 (조정 없음)".into(), false)
+        }
+    }
+
+    fn conflict(&self) -> Option<String> {
+        self.platforms.iter().find_map(|p| direction_conflict(self.inputs.lines, p.route, self.inputs.features))
+            .map(|_| "OSM 진행 방향(railway:preferred_direction)이 통행 방향 설정과 다름 — 지금 신호는 OSM 방향을 따름".into())
+    }
+
+    fn length(&self) -> f64 {
+        self.inputs.extras.settings.rail_platform_length_m
+    }
+}
+
+/// The section a side's tracks make: one two-way track, or two one-way
+/// tracks worked in opposite directions.
+fn side_section(tracks: &[Approach]) -> &'static str {
+    match tracks {
+        [a] if a.outward && a.inward => SECTION_SINGLE,
+        [a, b] if one_way_pair(a, b) => SECTION_DOUBLE,
+        _ => SECTION_UNCERTAIN,
+    }
+}
+
+fn one_way_pair(a: &Approach, b: &Approach) -> bool {
+    (a.outward != a.inward) && (b.outward != b.inward) && a.outward != b.outward
+}
+
+fn same(a: &'static str, b: &'static str) -> &'static str {
+    if a == b { a } else { SECTION_UNCERTAIN }
+}
+
+/// Lines on one side: tracks within `LINE_GAP` of each other form one.
+fn line_count(net: &Network, tracks: &[Approach]) -> usize {
+    let gap = |a: &Approach, b: &Approach| {
+        let geom = &net.routes[b.route].geom;
+        geom.project_range(a.point, 0, geom.pts.len()).map_or(f64::INFINITY, |p| p.offset)
+    };
+    let mut label: Vec<usize> = (0..tracks.len()).collect();
+    for a in 0..tracks.len() {
+        for b in a + 1..tracks.len() {
+            if gap(&tracks[a], &tracks[b]) > LINE_GAP { continue; }
+            let (la, lb) = (label[a], label[b]);
+            label.iter_mut().filter(|l| **l == lb).for_each(|l| *l = la);
+        }
+    }
+    label.sort_unstable();
+    label.dedup();
+    label.len()
+}
