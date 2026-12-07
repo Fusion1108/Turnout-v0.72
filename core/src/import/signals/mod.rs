@@ -58,6 +58,10 @@ const PARALLEL_MIN: f64 = 2.5;
 const PARALLEL_MAX: f64 = 10.0;
 const PARALLEL_ALIGNMENT: f64 = 0.95;
 const PARALLEL_SHARE: f64 = 0.5;
+/// Share of a route's length an OSM running direction must cover to set the
+/// whole route's: a route joins ways, and a tagged station track must not
+/// turn the single track it continues into one-way.
+const PREFERRED_SHARE: f64 = 0.5;
 /// Projections this close (m) to a route's end fall on the end itself.
 const END_EPS: f64 = 1e-6;
 const BOTH_DIRECTIONS: [i8; 2] = [1, -1];
@@ -177,16 +181,26 @@ pub(super) fn direction_conflict(lines: &Lines, ri: usize, f: &Features) -> Opti
     (keep_right(side, lines.left_hand) != preferred).then_some(preferred)
 }
 
+/// The running direction a parallel track beside `d` gives route `ri`
+/// there, for a route worked both ways as a whole but double track in part.
+pub(super) fn local_direction(lines: &Lines, ri: usize, d: f64) -> Option<i8> {
+    neighbour_at(lines.net, ri, d).map(|n| keep_right(n.side, lines.left_hand))
+}
+
 fn preferred_direction(route: &RouteInfo, f: &Features) -> Option<i8> {
-    let (mut fwd, mut bwd) = (0usize, 0usize);
-    for w in route.nodes.windows(2) {
-        if f.preferred_edges.contains(&(w[0], w[1])) { fwd += 1; }
-        if f.preferred_edges.contains(&(w[1], w[0])) { bwd += 1; }
+    let (mut fwd, mut bwd) = (0.0, 0.0);
+    for (w, c) in route.nodes.windows(2).zip(route.geom.cum.windows(2)) {
+        let length = c[1] - c[0];
+        if f.preferred_edges.contains(&(w[0], w[1])) { fwd += length; }
+        if f.preferred_edges.contains(&(w[1], w[0])) { bwd += length; }
     }
-    match fwd.cmp(&bwd) {
-        std::cmp::Ordering::Greater => Some(1),
-        std::cmp::Ordering::Less => Some(-1),
-        std::cmp::Ordering::Equal => None,
+    let covers = |tagged: f64| tagged >= route.geom.len() * PREFERRED_SHARE;
+    if fwd > bwd && covers(fwd) {
+        Some(1)
+    } else if bwd > fwd && covers(bwd) {
+        Some(-1)
+    } else {
+        None
     }
 }
 

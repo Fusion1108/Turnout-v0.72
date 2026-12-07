@@ -155,6 +155,16 @@ fn a_single_track_stub_end_gets_no_new_tracks() {
 }
 
 #[test]
+fn a_platform_on_the_only_track_has_no_waiting_room() {
+    let report = analysis(&double_line());
+    let halt = station(&report, "통과역");
+    assert!(halt.rows.iter().all(|r| r.waiting_m.is_none()), "{halt:#?}");
+    let single = analysis(&single_line());
+    assert!(station(&single, "간이역").rows.iter().all(|r| r.waiting_m.is_none()), "{single:#?}");
+    assert!(station(&report, "대피역").rows.iter().all(|r| r.waiting_m.is_some()), "{report:#?}");
+}
+
+#[test]
 fn a_station_without_a_name_is_named_by_its_place() {
     let report = analysis(&single_line().replace("\"종착역\"", "\"\""));
     let unnamed = report.stations.iter().find(|s| s.name.starts_with("이름 없는 역 (")).expect("named by its place");
@@ -194,3 +204,46 @@ fn the_csv_has_the_basis_and_a_row_per_direction() {
     assert_eq!(csv.lines().filter(|l| !l.starts_with('#') && !l.starts_with('\u{feff}')).count(), rows + 1);
 }
 
+
+/// A double track for 3 km that becomes single at a junction, with "분기역"
+/// on the double part, its east end 400 m short of the junction: double
+/// track behind it, single track 500 m ahead.
+fn double_then_single() -> String {
+    let mut el = Vec::new();
+    let south = track(&mut el, 1, 1000, 0.0, 6000.0, 0.0);
+    let mut north = track(&mut el, 2, 2000, 0.0, 2900.0, 5.0);
+    let last = el.len() - 1;
+    north.push(south[30]);
+    el[last] = way(2, &north, &rail());
+    platform(&mut el, 50, 2200.0, 2600.0, 1.5, 3.5);
+    stop_area(&mut el, 60, &[50], "분기역");
+    json!({"elements": el}).to_string()
+}
+
+/// Four parallel tracks, two double lines 5 m apart side by side 20 m
+/// apart, with "복복선역" on an island between the outer pair.
+fn four_tracks() -> String {
+    let mut el = Vec::new();
+    for (i, y) in [0.0, 5.0, 25.0, 30.0].into_iter().enumerate() {
+        let i = i as u64;
+        track(&mut el, i + 1, 1000 * (i + 1), 0.0, 6000.0, y);
+    }
+    platform(&mut el, 50, 2800.0, 3200.0, 1.5, 3.5);
+    stop_area(&mut el, 60, &[50], "복복선역");
+    json!({"elements": el}).to_string()
+}
+
+#[test]
+fn a_station_on_four_tracks_is_on_double_track() {
+    let report = analysis(&four_tracks());
+    let s = station(&report, "복복선역");
+    assert_eq!(s.section, "복선", "{s:#?}");
+    assert_eq!(s.rows.len(), 2, "{s:#?}");
+}
+
+#[test]
+fn where_double_track_becomes_single_the_station_says_so() {
+    let report = analysis(&double_then_single());
+    let s = station(&report, "분기역");
+    assert!(s.rows.iter().any(|r| r.reasons.iter().any(|x| x.contains("복선·단선"))), "{s:#?}");
+}

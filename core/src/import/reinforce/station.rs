@@ -8,7 +8,7 @@ use super::super::catalog::Category;
 use super::super::geometry::dist;
 use super::super::network::Network;
 use super::super::platforms::Stretch;
-use super::super::signals::direction_conflict;
+use super::super::signals::{direction_conflict, local_direction};
 use super::graph::{dot, Graph, Leg, Pos};
 use super::passing::{check, middle, platform_end, point, Check};
 use super::report::{DirectionRow, StationAnalysis};
@@ -130,10 +130,11 @@ impl Look<'_> {
         };
         let sides = [1i8, -1].map(|s| self.approaches(&ends, s));
         let open_sides: Vec<usize> = (0..2).filter(|&k| !sides[k].is_empty() || cut[k]).collect();
-        let section = match open_sides.as_slice() {
+        let side_kinds: Vec<&'static str> = open_sides.iter().map(|&k| side_section(&sides[k])).collect();
+        let section = match side_kinds.as_slice() {
             _ if open_sides.iter().any(|&k| cut[k]) => SECTION_UNCERTAIN,
-            [a, b] => same(side_section(&sides[*a]), side_section(&sides[*b])),
-            [a] => side_section(&sides[*a]),
+            [a, b] => same(a, b),
+            [a] => a,
             _ => SECTION_UNCERTAIN,
         };
         let rows = if shape == SHAPE_UNKNOWN {
@@ -142,7 +143,7 @@ impl Look<'_> {
             let mut rows = if through.is_empty() { Vec::new() } else if cut.contains(&true) {
                 vec![self.unknown_row("경계 걸림 (선로가 받은 지도 밖으로 이어짐)")]
             } else {
-                self.through_rows(&through, section)
+                self.through_rows(&through, section, section_reason(&side_kinds))
             };
             if let Some(stub_side) = stubs.first().map(|s| s.1) {
                 let k = usize::from(stub_side < 0);
@@ -221,16 +222,28 @@ impl Look<'_> {
             let fits = proj.offset <= PROBE_HALF_WIDTH && along.abs() >= ALIGNED_COS && route.attrs_at(proj.along).category == Category::Rail;
             fits.then(|| {
                 let sign = if along > 0.0 { 1 } else { -1 };
-                Approach { route: oi, point: route.geom.point_at(proj.along), outward: self.g.allows(oi, sign), inward: self.g.allows(oi, -sign) }
+                let (outward, inward) = self.running(oi, proj.along, sign);
+                Approach { route: oi, point: route.geom.point_at(proj.along), outward, inward }
             })
         }).collect()
     }
 
-    fn through_rows(&self, through: &[&Stretch], section: &str) -> Vec<DirectionRow> {
+    /// Whether trains run outward and inward on route `oi` at `along`, where
+    /// `sign` is the way along it that leads outward. A route worked both
+    /// ways as a whole takes the direction its parallel track gives it here.
+    fn running(&self, oi: usize, along: f64, sign: i8) -> (bool, bool) {
+        let both = (self.g.allows(oi, sign), self.g.allows(oi, -sign));
+        match local_direction(self.inputs.lines, oi, along) {
+            Some(dir) if both == (true, true) => (dir == sign, dir == -sign),
+            _ => both,
+        }
+    }
+
+    fn through_rows(&self, through: &[&Stretch], section: &str, uncertain: &str) -> Vec<DirectionRow> {
         match section {
             SECTION_DOUBLE => [1, -1].map(|s| self.overtaking_row(through, s)).to_vec(),
             SECTION_SINGLE => vec![self.passing_row(through)],
-            _ => vec![self.unknown_row("구조 불확실")],
+            _ => vec![self.unknown_row(uncertain)],
         }
     }
 
@@ -247,8 +260,7 @@ impl Look<'_> {
         let candidates = self.stopping(through, Some(s));
         let checks: Vec<(Stretch, i8, Check)> = candidates.into_iter().map(|(p, dir)| { let c = check(self.g, &p, dir, false); (p, dir, c) }).collect();
         let fits = |p: &Stretch, c: &Check| p.end - p.start >= self.length() - LENGTH_TOLERANCE && c.waiting >= self.need;
-        let waiting = checks.iter().map(|c| c.2.waiting).fold(None, |m: Option<f64>, w| Some(m.map_or(w, |m| m.max(w))));
-        let base = DirectionRow { toward: toward.clone(), waiting_m: waiting.map(f64::round), rule: "(2) 복선 통과식 역".into(), ..DirectionRow::default() };
+        let base = DirectionRow { toward: toward.clone(), waiting_m: waiting_on_loops(&checks), rule: "(2) 복선 통과식 역".into(), ..DirectionRow::default() };
         if let Some((p, dir, c)) = checks.iter().find(|(p, _, c)| c.bypass.is_some() && fits(p, c)) {
             let legs = &c.bypass.as_ref().expect("checked").0;
             return self.kept(DirectionRow {
@@ -298,13 +310,11 @@ impl Look<'_> {
                 ..base
             });
         }
-        let waiting = checks.iter().map(|c| c.2.waiting).fold(0.0, f64::max);
         if checks.iter().any(|c| c.2.bypass.is_some()) {
-            return self.too_short(DirectionRow { status: "교행 불가 (유효 길이 부족)".into(), waiting_m: Some(waiting.round()), ..base });
+            return self.too_short(DirectionRow { status: "교행 불가 (유효 길이 부족)".into(), waiting_m: waiting_on_loops(&checks), ..base });
         }
         self.planned(DirectionRow {
             status: "교행 불가 (교행선 없음)".into(),
-            waiting_m: Some(waiting.round()),
             shortfalls: vec!["선로 수 부족".into()],
             template: "Standard Island + 양끝 단선↔2선 분기 (2-Bypass 분기 모양 차용)".into(),
             plan: "교행선 1선과 분기 2개 추가해 2선 교행역으로 (3단계에서 건설)".into(),
@@ -487,18 +497,33 @@ impl Look<'_> {
     }
 }
 
-/// The section a side's tracks make: one two-way track, or two one-way
-/// tracks worked in opposite directions.
+/// The longest room to wait on a platform track another train can get
+/// past. A platform on the only track has none: the train there blocks the
+/// line, however far the next switch is.
+fn waiting_on_loops(checks: &[(Stretch, i8, Check)]) -> Option<f64> {
+    checks.iter().filter(|c| c.2.bypass.is_some()).map(|c| c.2.waiting).reduce(f64::max).map(f64::round)
+}
+
+/// The section a side's tracks make: one two-way track, or one-way tracks
+/// for each direction, however many tracks and lines there are (a junction
+/// or a four-track line counts as double track).
 fn side_section(tracks: &[Approach]) -> &'static str {
+    let one_way = |out: bool| tracks.iter().any(|t| t.outward == out && t.inward != out);
     match tracks {
+        _ if one_way(true) && one_way(false) => SECTION_DOUBLE,
         [a] if a.outward && a.inward => SECTION_SINGLE,
-        [a, b] if one_way_pair(a, b) => SECTION_DOUBLE,
         _ => SECTION_UNCERTAIN,
     }
 }
 
-fn one_way_pair(a: &Approach, b: &Approach) -> bool {
-    (a.outward != a.inward) && (b.outward != b.inward) && a.outward != b.outward
+/// Why a station's section could not be told from its two sides.
+fn section_reason(sides: &[&'static str]) -> &'static str {
+    let has = |kind| sides.contains(&kind);
+    if has(SECTION_DOUBLE) && has(SECTION_SINGLE) {
+        "복선·단선이 만나는 역 (한쪽 복선, 한쪽 단선)"
+    } else {
+        "구조 불확실 (역 밖 선로의 운행 방향을 알 수 없음)"
+    }
 }
 
 fn same(a: &'static str, b: &'static str) -> &'static str {
