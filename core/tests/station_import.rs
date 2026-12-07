@@ -317,6 +317,11 @@ fn stations_and_signals_can_be_switched_off() {
 /// x = 2700..3400 (an island platform between the tracks) and a halt with one
 /// side platform at x = 900..1100.
 fn single_track_line() -> String {
+    single_track_line_with_loop_platform(2950.0, 3150.0)
+}
+
+/// `single_track_line` with the loop's platform outline at `x0..x1`.
+fn single_track_line_with_loop_platform(x0: f64, x1: f64) -> String {
     let mut el = Vec::new();
     let rail = json!({"railway": "rail", "maxspeed": "120"});
     let main: Vec<u64> = (0..=60u32).map(|i| 5000 + u64::from(i)).collect();
@@ -332,7 +337,7 @@ fn single_track_line() -> String {
         let ring: Vec<u64> = (0..4).chain([0]).map(|i| id * 10 + i).collect();
         el.push(way(id, &ring, &json!({"railway": "platform", "public_transport": "platform", "train": "yes"})));
     };
-    platform(700, 2950.0, 3150.0, 1.5, 3.5, &mut el);
+    platform(700, x0, x1, 1.5, 3.5, &mut el);
     platform(800, 900.0, 1100.0, -4.0, -2.0, &mut el);
     for (rel, way_id, name) in [(21, 700, "교행역"), (22, 800, "간이역")] {
         el.push(json!({"type": "relation", "id": rel, "members": [{"type": "way", "ref": way_id, "role": "platform"}],
@@ -435,4 +440,24 @@ fn branches_join_where_their_roots_lie_as_in_the_games_own_station() {
     let ours = attachment_gaps(&clip);
     assert_eq!(ours.len(), 2, "the loop joins the line at both ends");
     assert!(ours.iter().all(|&g| g < 0.5), "ours: {ours:?}");
+}
+
+/// Largest turn (degrees) between the curves on either side of any node.
+fn sharpest_bend(clip: &Clip) -> f64 {
+    let node = |id: i64| clip.tracks.iter().find(|n| n.node_id == id);
+    clip.tracks.iter().filter_map(|t| {
+        let (p, n) = (node(t.prev_node)?, node(t.next_node)?);
+        let (a, b) = ((t.x - p.x, t.y - p.y), (n.x - t.x, n.y - t.y));
+        let cos = (a.0 * b.0 + a.1 * b.1) / (a.0.hypot(a.1) * b.0.hypot(b.1));
+        Some(cos.clamp(-1.0, 1.0).acos().to_degrees())
+    }).fold(0.0, f64::max)
+}
+
+#[test]
+fn a_platform_end_next_to_a_switch_does_not_fold_the_branch_back() {
+    // The loop's platform reaches its switch, so a platform end node lies a
+    // few metres from the branch root.
+    let (_, clip) = import(&single_track_line_with_loop_platform(2700.0, 2900.0), &full());
+    let bend = sharpest_bend(&clip);
+    assert!(bend < 45.0, "a track turns {bend:.0}° at a node");
 }
