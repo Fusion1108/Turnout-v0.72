@@ -193,15 +193,57 @@ pub(super) fn direction_conflict(lines: &Lines, ri: usize, f: &Features) -> Opti
     (keep_right(side, lines.left_hand) != preferred).then_some(preferred)
 }
 
-/// The running directions of route `ri` at `d` alone: the one its parallel
-/// track there gives it, or both without one. A long route can be one track
-/// of a double line in one place and the other track elsewhere. A route with
-/// an OSM running direction keeps it.
+/// The running directions of route `ri` at `d` alone: the OSM running
+/// direction of the way there, else the one its parallel track there gives
+/// it, else, on an untagged way, the OSM direction of most of the route, or
+/// both. A long route can be one track of a double line in one place and the
+/// other track, or single track, elsewhere.
 pub(super) fn local_directions(lines: &Lines, ri: usize, d: f64, f: &Features) -> Vec<i8> {
-    if let Some(dir) = preferred_direction(&lines.net.routes[ri], f) {
+    let route = &lines.net.routes[ri];
+    let tagged = tagged_at(route, d, f);
+    if let Tagged::OneWay(dir) = tagged {
         return vec![dir];
     }
-    neighbour_at(lines.net, ri, d).map_or(BOTH_DIRECTIONS.to_vec(), |n| vec![keep_right(n.side, lines.left_hand)])
+    if let Some(n) = neighbour_at(lines.net, ri, d) {
+        return vec![beside(lines, ri, d, n, f)];
+    }
+    match (tagged, preferred_direction(route, f)) {
+        (Tagged::Untagged, Some(dir)) => vec![dir],
+        _ => BOTH_DIRECTIONS.to_vec(),
+    }
+}
+
+/// The running direction of route `ri` at `d` beside its parallel track `n`:
+/// against the OSM direction of that track there where it has one, as on a
+/// double line where only one track is tagged, else keep right (or left).
+fn beside(lines: &Lines, ri: usize, d: f64, n: Neighbour, f: &Features) -> i8 {
+    let routes = &lines.net.routes;
+    let Tagged::OneWay(other) = tagged_at(&routes[n.route], n.along, f) else { return keep_right(n.side, lines.left_hand) };
+    let (h, oh) = (routes[ri].geom.heading_at(d), routes[n.route].geom.heading_at(n.along));
+    if h.0 * oh.0 + h.1 * oh.1 > 0.0 { -other } else { other }
+}
+
+/// How OSM tags the running direction of a way.
+enum Tagged {
+    Untagged,
+    BothWays,
+    /// One way, +1/-1 along the route.
+    OneWay(i8),
+}
+
+/// The OSM running direction of the way at `d` along a route.
+fn tagged_at(route: &RouteInfo, d: f64, f: &Features) -> Tagged {
+    let i = route.geom.cum.partition_point(|&c| c <= d).saturating_sub(1);
+    let (Some(&a), Some(&b)) = (route.nodes.get(i), route.nodes.get(i + 1)) else { return Tagged::Untagged };
+    if f.preferred_edges.contains(&(a, b)) {
+        Tagged::OneWay(1)
+    } else if f.preferred_edges.contains(&(b, a)) {
+        Tagged::OneWay(-1)
+    } else if f.two_way_edges.contains(&(a, b)) || f.two_way_edges.contains(&(b, a)) {
+        Tagged::BothWays
+    } else {
+        Tagged::Untagged
+    }
 }
 
 fn preferred_direction(route: &RouteInfo, f: &Features) -> Option<i8> {

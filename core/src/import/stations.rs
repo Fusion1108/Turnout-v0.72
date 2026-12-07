@@ -308,18 +308,19 @@ fn stretch_mid(st: &Stretch, net: &Network) -> (f64, f64) {
     net.routes[st.route].geom.point_at((st.start + st.end) / 2.0)
 }
 
-/// Station name tags for a stretch: the nearest named station of its mode and
-/// level within reach, else the platform's or stop's own name.
+/// Station name tags for a stretch: the nearest named station of its mode
+/// within reach, on its level when one is (a station node's `level` can be a
+/// floor of its building), else the platform's or stop's own name.
 fn resolve_names(st: &Stretch, net: &Network, f: &Features, s: &StationImportSettings) -> Option<Names> {
     let at = stretch_mid(st, net);
     let scale = net.routes[st.route].geom.scale;
     let level = net.routes[st.route].attrs_at((st.start + st.end) / 2.0).vertical.class;
     let nearest = f.stations.iter()
-        .filter(|n| n.modes.allows(st.category) && n.vertical.is_none_or(|v| v.class == level))
-        .map(|n| (dist(n.pos, at) * scale, n))
-        .filter(|(d, _)| *d <= s.station_merge_distance_m)
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, n)| n.names.clone());
+        .filter(|n| n.modes.allows(st.category))
+        .map(|n| (dist(n.pos, at) * scale, n.vertical.is_none_or(|v| v.class == level), n))
+        .filter(|(d, _, _)| *d <= s.station_merge_distance_m)
+        .min_by(|a, b| b.1.cmp(&a.1).then(a.0.total_cmp(&b.0)))
+        .map(|(_, _, n)| n.names.clone());
     let own = source_names(st.source, f);
     match nearest {
         Some(names) => Some(fill_names(names, own)),

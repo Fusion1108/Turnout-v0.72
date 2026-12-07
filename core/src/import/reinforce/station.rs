@@ -23,6 +23,9 @@ const SHAPE_MIXED: &str = "혼합형";
 pub(super) const SHAPE_UNKNOWN: &str = "판정 불가";
 /// The line around a station is read this far (m) past its platforms.
 const PROBE_BEYOND: f64 = 500.0;
+/// Where the first probes cannot tell the line's kind, as among the switches
+/// of a junction, it is read again this far (m) out.
+const PROBE_FURTHER: [f64; 2] = [750.0, 1000.0];
 /// Tracks this far (m) to either side of a probe belong to the line there.
 const PROBE_HALF_WIDTH: f64 = 30.0;
 /// Tracks this aligned with a probe's heading run along the line.
@@ -121,7 +124,7 @@ impl Look<'_> {
     fn run(&self) -> StationAnalysis {
         let station = &self.stations[self.index];
         let (lat, lon) = lat_lon(station.centre);
-        let ends: Vec<[End; 2]> = self.platforms.iter().map(|p| [1, -1].map(|s| self.end(p, s))).collect();
+        let ends: Vec<[End; 2]> = self.platforms.iter().map(|p| [1, -1].map(|s| self.end(p, s, PROBE_BEYOND))).collect();
         let open = |e: &End| !matches!(e, End::Dead);
         let through: Vec<&Stretch> = self.platforms.iter().zip(&ends).filter(|(_, e)| open(&e[0]) && open(&e[1])).map(|(p, _)| *p).collect();
         let stubs: Vec<(&Stretch, i8)> = self.platforms.iter().zip(&ends).filter_map(|(p, e)| match (open(&e[0]), open(&e[1])) {
@@ -137,9 +140,9 @@ impl Look<'_> {
             (t, n) if t + n == self.platforms.len() => SHAPE_MIXED,
             _ => SHAPE_UNKNOWN,
         };
-        let sides = [1i8, -1].map(|s| self.approaches(&ends, s));
+        let sides = [1i8, -1].map(|s| self.approaches(ends.iter().map(|e| e[usize::from(s < 0)])));
         let open_sides: Vec<usize> = (0..2).filter(|&k| !sides[k].is_empty() || cut[k]).collect();
-        let side_kinds: Vec<&'static str> = open_sides.iter().map(|&k| side_section(&sides[k])).collect();
+        let side_kinds: Vec<&'static str> = open_sides.iter().map(|&k| self.side_kind(&sides[k], [1, -1][k])).collect();
         let section = match side_kinds.as_slice() {
             _ if open_sides.iter().any(|&k| cut[k]) => SECTION_UNCERTAIN,
             [a, b] => same(a, b),
@@ -185,8 +188,8 @@ impl Look<'_> {
         if dot(h, self.axis) * f64::from(s) >= 0.0 { 1 } else { -1 }
     }
 
-    fn end(&self, p: &Stretch, s: i8) -> End {
-        let (reached, ended) = self.g.straight_ahead(platform_end(p, self.route_dir(p, s), true), PROBE_BEYOND);
+    fn end(&self, p: &Stretch, s: i8, beyond: f64) -> End {
+        let (reached, ended) = self.g.straight_ahead(platform_end(p, self.route_dir(p, s), true), beyond);
         let inside = self.inside(point(self.inputs.net, reached));
         match (ended, inside) {
             (true, true) => End::Dead,
@@ -204,12 +207,22 @@ impl Look<'_> {
         lat > south + dlat && lat < north - dlat && lon > west + dlon && lon < east - dlon
     }
 
-    /// The tracks of the line on side `s`, beside the probes there.
-    fn approaches(&self, ends: &[[End; 2]], s: i8) -> Vec<Approach> {
-        let k = usize::from(s < 0);
+    /// The kind of line on side `s` from its tracks `first` beside the
+    /// first probes, else from those further out.
+    fn side_kind(&self, first: &[Approach], s: i8) -> &'static str {
+        let further = PROBE_FURTHER.iter().map(|&beyond| {
+            side_section(&self.approaches(self.platforms.iter().map(|p| self.end(p, s, beyond))))
+        });
+        std::iter::once(side_section(first)).chain(further)
+            .find(|&kind| kind != SECTION_UNCERTAIN)
+            .unwrap_or(SECTION_UNCERTAIN)
+    }
+
+    /// The tracks of the line beside the probes `ends` on one side.
+    fn approaches(&self, ends: impl Iterator<Item = End>) -> Vec<Approach> {
         let mut found: Vec<Approach> = Vec::new();
         for e in ends {
-            let End::Open(pos) = e[k] else { continue };
+            let End::Open(pos) = e else { continue };
             for a in self.beside(pos) {
                 if !found.iter().any(|f| f.route == a.route) {
                     found.push(a);

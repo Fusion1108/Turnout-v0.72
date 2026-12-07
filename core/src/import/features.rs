@@ -162,6 +162,8 @@ pub(super) struct Features {
     pub crossings: HashSet<u64>,
     /// Directed node pairs a train should run along (`railway:preferred_direction`).
     pub preferred_edges: HashSet<(u64, u64)>,
+    /// Node pairs, as the way runs, of track tagged to be worked both ways.
+    pub two_way_edges: HashSet<(u64, u64)>,
 }
 
 /// Railway values that describe track; anything else on a way is not a track.
@@ -313,14 +315,12 @@ fn collect_track_ways(raw: &Raw<'_>, railway_types: &[String], f: &mut Features)
 }
 
 fn record_direction(f: &mut Features, nids: &[u64], preferred: Option<&str>) {
-    let forward = match preferred {
-        Some("forward") => true,
-        Some("backward") => false,
-        _ => return,
-    };
-    for pair in nids.windows(2) {
-        let edge = if forward { (pair[0], pair[1]) } else { (pair[1], pair[0]) };
-        f.preferred_edges.insert(edge);
+    let edges = nids.windows(2).map(|pair| (pair[0], pair[1]));
+    match preferred {
+        Some("forward") => f.preferred_edges.extend(edges),
+        Some("backward") => f.preferred_edges.extend(edges.map(|(a, b)| (b, a))),
+        Some("both") => f.two_way_edges.extend(edges),
+        _ => {}
     }
 }
 

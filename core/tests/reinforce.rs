@@ -233,6 +233,27 @@ fn four_tracks() -> String {
     json!({"elements": el}).to_string()
 }
 
+/// A 6 km single track whose west half is tagged to be worked eastbound and
+/// whose east half, with the one-track stop "양방향역", both ways.
+fn tagged_single_line() -> String {
+    let mut el = Vec::new();
+    let ids: Vec<u64> = (0..=60u64).map(|i| 7000 + i).collect();
+    el.extend(ids.iter().map(|&i| node(i, (i - 7000) as f64 * 100.0, 0.0)));
+    for (id, part, dir) in [(1, &ids[..=30], "forward"), (2, &ids[30..], "both")] {
+        el.push(way(id, part, &json!({"railway": "rail", "maxspeed": "160", "railway:preferred_direction": dir})));
+    }
+    platform(&mut el, 50, 4400.0, 4600.0, -4.0, -2.0);
+    stop_area(&mut el, 60, &[50], "양방향역");
+    json!({"elements": el}).to_string()
+}
+
+#[test]
+fn a_track_tagged_both_ways_where_the_station_is_is_single_track() {
+    let report = analysis(&tagged_single_line());
+    let s = station(&report, "양방향역");
+    assert_eq!(s.section, "단선", "{s:#?}");
+}
+
 #[test]
 fn a_station_on_four_tracks_is_on_double_track() {
     let report = analysis(&four_tracks());

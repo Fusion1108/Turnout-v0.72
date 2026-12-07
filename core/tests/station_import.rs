@@ -416,6 +416,20 @@ fn single_track_is_signalled_only_at_passing_points() {
     }
 }
 
+#[test]
+fn a_station_node_on_another_floor_still_names_its_platform() {
+    let mut el = Vec::new();
+    let ids: Vec<u64> = (0..=20u64).map(|i| 1000 + i).collect();
+    el.extend(ids.iter().map(|&i| node(i, (i - 1000) as f64 * 100.0, 0.0, &json!({}))));
+    el.push(way(1, &ids, &json!({"railway": "rail", "maxspeed": "120"})));
+    let corners = [(900.0, -4.0), (1100.0, -4.0), (1100.0, -2.0), (900.0, -2.0)];
+    el.extend(corners.iter().enumerate().map(|(i, &(x, y))| node(3000 + i as u64, x, y, &json!({}))));
+    el.push(way(10, &[3000, 3001, 3002, 3003, 3000], &json!({"railway": "platform", "public_transport": "platform", "train": "yes"})));
+    el.push(node(4000, 1000.0, -40.0, &json!({"railway": "station", "public_transport": "station", "train": "yes", "name": "이층역", "level": "1"})));
+    let (_, clip) = import(&json!({"elements": el}).to_string(), &full());
+    assert!(clip.station_groups.iter().any(|s| s.name == "이층역"), "{:?}", clip.station_groups.iter().map(|s| &s.name).collect::<Vec<_>>());
+}
+
 /// A 6 km line, double from x = 100 to where its north track joins it at
 /// x = 4000 and single on to its end, with a one-platform halt on the
 /// single track.
