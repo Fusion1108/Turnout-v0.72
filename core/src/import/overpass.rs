@@ -36,6 +36,27 @@ pub fn overpass_query(timeout: u32, (s, w, n, e): (f64, f64, f64, f64)) -> Strin
     )
 }
 
+/// [`overpass_query`] plus what station reinforcement needs: buildings and
+/// roads as obstacles (with inline geometry, no separate nodes), the
+/// `route=train` relations serving the area's rail stops with their member
+/// lists (the stop order, without fetching the members outside the area),
+/// and their route masters.
+#[must_use]
+pub fn overpass_query_extended(timeout: u32, bbox: (f64, f64, f64, f64)) -> String {
+    let (s, w, n, e) = bbox;
+    let b = format!("{s},{w},{n},{e}");
+    let base = overpass_query(timeout, bbox);
+    let body = base.trim_end_matches("(._;>;);out body;").trim_end_matches(';');
+    format!(
+        "{body}->.base;(.base;>;);out body;\
+         rel(bn.rail)[\"route\"=\"train\"]->.routes;\
+         rel(bw.rail)[\"route\"=\"train\"]->.wroutes;\
+         (.routes;.wroutes;)->.routes;.routes out body;\
+         rel(br.routes)[\"type\"=\"route_master\"];out body;\
+         (way[\"building\"]({b});way[\"highway\"][\"area\"!=\"yes\"]({b}););out geom;"
+    )
+}
+
 /// Largest side of one Overpass query, kilometers: a bigger area is fetched in
 /// parts from the start, as one big query tends to fail on a busy server.
 pub const MAX_PART_KM: f64 = 10.0;
@@ -102,6 +123,16 @@ mod tests {
         assert!(q.contains("[~\"^(tram|subway|light_rail|monorail|train)$\"~\"^yes$\"]"));
         assert!(q.contains("rel(bn.rail)[\"public_transport\"~\"^(stop_area|platform)$\"];"));
         assert!(!q.contains("relation[\"public_transport\"~\"^(stop_area|platform)$\"](50"), "stop areas only through rail members");
+    }
+
+    #[test]
+    fn extended_query_adds_routes_and_obstacles_to_the_base_query() {
+        let q = overpass_query_extended(60, (50.0, 8.0, 50.1, 8.1));
+        assert!(q.starts_with("[out:json][timeout:60];"));
+        assert!(q.contains("\"];)->.base;(.base;>;);out body;"));
+        assert!(q.contains("rel(bn.rail)[\"route\"=\"train\"]"));
+        assert!(q.contains("way[\"building\"](50,8,50.1,8.1)"));
+        assert!(q.ends_with("out geom;"));
     }
 
     #[test]

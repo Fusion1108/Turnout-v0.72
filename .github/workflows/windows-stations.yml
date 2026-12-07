@@ -87,10 +87,10 @@ jobs:
           name: frankfurt-blueprints
           path: frankfurt/
 
-  # Fetches the 40 km grid tile around Frankfurt the way the app does (10 km
-  # parts, the app's default 60 s query timeout, servers in turn) and logs
-  # every answer. Runs only for a commit whose message holds [overpass-probe],
-  # to spare the public servers.
+  # Compares the import query with the extended one station reinforcement
+  # would need (buildings, roads, route relations) on sample areas: size,
+  # element counts, time. Runs only for a commit whose message holds
+  # [overpass-probe], to spare the public servers.
   overpass-probe:
     if: contains(github.event.head_commit.message, '[overpass-probe]')
     runs-on: ubuntu-22.04
@@ -100,27 +100,33 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Fetch the Frankfurt 40 km tile in parts
+      - name: Compare the base and extended queries
         shell: bash
         run: |
           cargo build -q -p turnout-cli --bin overpass_query
-          tile=49.94632979704539,8.40723571750732,50.3056559106932,8.967718098674474
-          # As the app does: each part retried after 15, 30, 60, 120 s while
-          # the server is busy (the backup servers are left out: they fail fast).
-          total=$(date +%s); n=0; failed=0
-          for part in $(target/debug/overpass_query parts "$tile"); do
-            n=$((n+1)); ok=0
+          fetch() {
             for wait in 0 15 30 60 120; do
               sleep $wait
-              start=$(date +%s)
-              code=$(curl -sS -m 200 --connect-timeout 20 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$(target/debug/overpass_query 60 "$part")" https://overpass-api.de/api/interpreter -o part.json -w '%{http_code}' || true)
-              data=no; head -c 1 part.json | grep -q '{' && ! grep -q '"remark": *"runtime error' part.json && data=yes
-              echo "part $n after ${wait}s wait: HTTP $code $(( $(date +%s) - start ))s $(stat -c %s part.json 2>/dev/null || echo 0)B data=$data"
-              [ "$code" = "200" ] && [ "$data" = yes ] && { ok=1; break; }
+              start=$(date +%s%N)
+              code=$(curl -sS -m 200 --connect-timeout 20 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$1" https://overpass-api.de/api/interpreter -o answer.json -w '%{http_code}' || true)
+              ms=$(( ($(date +%s%N) - start) / 1000000 ))
+              if [ "$code" = "200" ] && head -c 1 answer.json | grep -q '{' && ! grep -q '"remark": *"runtime error' answer.json; then
+                echo "  HTTP 200, $(stat -c %s answer.json) bytes, ${ms} ms"
+                python3 -I .github/scripts/overpass_compare.py answer.json
+                return
+              fi
+              echo "  HTTP $code after ${ms} ms: $(grep -o 'runtime error[^"<]*' answer.json | head -c 160)"
             done
-            [ $ok = 1 ] || failed=$((failed+1))
+          }
+          for spec in "frankfurt-hbf:50.1015,8.6520,50.1110,8.6750" "darmstadt-hbf:49.8600,8.6150,49.8900,8.6650" "frankfurt-10km:50.03616132545734,8.547356312799108,50.12599285386929,8.687476908090897"; do
+            name=${spec%%:*}; bbox=${spec#*:}
+            echo "== $name base"
+            fetch "$(target/debug/overpass_query 170 "$bbox")"
+            sleep 20
+            echo "== $name extended"
+            fetch "$(target/debug/overpass_query extended 170 "$bbox")"
+            sleep 20
           done
-          echo "tile: $n parts, $failed failed, $(( $(date +%s) - total ))s"
 
   build:
     # Only a build that passed the Frankfurt check is published.
