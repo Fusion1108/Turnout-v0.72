@@ -10,12 +10,13 @@ use super::geometry::{RouteGeom, SegmentGrid};
 use super::RouteData;
 
 /// Nodes closer than this (meters) to a cut are reused instead of adding one,
-/// so a node this close to a platform or slowed stretch's end is that end.
-pub(super) const CUT_SNAP: f64 = 2.0;
+/// so a node this close to a platform or slowed stretch's end is that end,
+/// and a cut never leaves a curve shorter than the game accepts.
+pub(super) const CUT_SNAP: f64 = super::MIN_SEGMENT;
 /// The game gives a station each of its track nodes with half the curve to
 /// either neighbour, so a platform end is marked by a node this far (m)
-/// inside it and one as far outside: halfway between them is the end. More
-/// than `CUT_SNAP`, so a reused nearby node stays on its side of the end.
+/// inside it and one as far outside: halfway between them is the end. At
+/// least `CUT_SNAP`, so a reused nearby node stays on its side of the end.
 pub(super) const PLATFORM_GUARD: f64 = 3.0;
 /// How many segments ahead a synthetic node is searched for on its route.
 const KNOT_SEARCH_SEGMENTS: usize = 64;

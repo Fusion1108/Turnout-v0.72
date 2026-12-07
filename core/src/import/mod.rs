@@ -50,6 +50,9 @@ const ALIGNMENT_THRESHOLD: f64 = 2.5; // ~143° — reject near-reversal continu
 const JUNCTION_ENDPOINT_SPACING: f64 = 30.0; // meters — control point near junction endpoints
 const SPLINE_TOLERANCE: f64 = 5.0; // meters — max deviation before adding subdivision node
 const BRANCH_OFFSET: f64 = 5.0; // meters — nudge branch root away from parent
+/// The game flags a curve shorter than about 2.9 m as an incorrect angle, so
+/// no curve is made shorter than this (m) where a node can be placed freely.
+const MIN_SEGMENT: f64 = 3.0;
 const EARTH_RADIUS: f64 = 6_378_137.0;
 
 type VanillaTrackData = (Vec<(i32, TrackKind)>, Vec<ModMeta>);

@@ -11,7 +11,7 @@ use crate::nrc1::NrclipFile;
 use crate::types::{Building, BuildingKind, Clip, Collection, ModMeta, Signal, StationGroup, Track, TrackKind};
 
 use super::geometry::{lerp, point_segment_dist, segment_param};
-use super::{OsmData, RouteData, RouteNodeInfo, BRANCH_OFFSET, EARTH_RADIUS, MODEL_VERSION, TRACK_TYPE_MEDIUM};
+use super::{OsmData, RouteData, RouteNodeInfo, BRANCH_OFFSET, EARTH_RADIUS, MIN_SEGMENT, MODEL_VERSION, TRACK_TYPE_MEDIUM};
 
 /// A branch root is nudged at most this share of the way to its next node.
 const MAX_NUDGE_SHARE: f64 = 0.5;
@@ -154,9 +154,11 @@ pub(super) fn attach_branches(
             // Pipeline works in Mercator where distances are stretched by 1/cos(lat),
             // so scale the offset to achieve the desired ground-meter distance.
             // The nudge stays short of the branch's next node, so a node close
-            // to the switch (such as a platform end) is not overtaken.
+            // to the switch (such as a platform end) is not overtaken, and
+            // leaves the first curve no shorter than the game accepts.
             let br_len = (br_dx * br_dx + br_dy * br_dy).sqrt().max(1e-10);
-            let merc_offset = (BRANCH_OFFSET / merc_y_to_lat_rad(track_nodes[br_idx].y).cos()).min(br_len * MAX_NUDGE_SHARE);
+            let scale = merc_y_to_lat_rad(track_nodes[br_idx].y).cos();
+            let merc_offset = (BRANCH_OFFSET / scale).min(br_len * MAX_NUDGE_SHARE).min((br_len - MIN_SEGMENT / scale).max(0.0));
             let root = (track_nodes[br_idx].x + (br_dx / br_len) * merc_offset, track_nodes[br_idx].y + (br_dy / br_len) * merc_offset);
             let Some(att) = attachment(track_nodes, &node_idx, pi, root) else { continue };
             // The root sits on the parent's curve where the branch joins it,

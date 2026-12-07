@@ -461,3 +461,29 @@ fn a_platform_end_next_to_a_switch_does_not_fold_the_branch_back() {
     let bend = sharpest_bend(&clip);
     assert!(bend < 45.0, "a track turns {bend:.0}° at a node");
 }
+
+/// A straight track with a switch at x = 1000 whose branch splits again 4 m
+/// further on, so the branch's first curve is only 4 m long.
+fn switches_4_m_apart() -> String {
+    let mut el: Vec<Value> = (0..=20u32).map(|i| node(1000 + u64::from(i), f64::from(i) * 100.0, 0.0, &json!({}))).collect();
+    el.extend([(5000, 1004.0, -0.5), (5001, 1100.0, -12.0), (5002, 1200.0, -40.0), (5003, 1100.0, -5.0), (5004, 1200.0, -10.0)]
+        .map(|(id, x, y)| node(id, x, y, &json!({}))));
+    let rail = json!({"railway": "rail", "maxspeed": "160"});
+    el.push(way(1, &(1000..=1020).collect::<Vec<u64>>(), &rail));
+    el.push(way(2, &[1010, 5000, 5001, 5002], &rail));
+    el.push(way(3, &[5000, 5003, 5004], &rail));
+    json!({"elements": el}).to_string()
+}
+
+/// The game flags a curve shorter than about 2.9 m as an incorrect angle.
+const GAME_MIN_CURVE: f64 = 2.9;
+
+#[test]
+fn a_branch_root_leaves_no_short_curve() {
+    let (_, clip) = import(&switches_4_m_apart(), &full());
+    let by_id: HashMap<i64, &Track> = clip.tracks.iter().map(|t| (t.node_id, t)).collect();
+    let shortest = clip.tracks.iter()
+        .filter_map(|t| by_id.get(&t.next_node).map(|n| (n.x - t.x).hypot(n.y - t.y)))
+        .fold(f64::INFINITY, f64::min);
+    assert!(shortest >= GAME_MIN_CURVE, "shortest curve {shortest:.2} m");
+}
