@@ -426,7 +426,7 @@ pub fn AppSettings() -> impl IntoView {
                     <button type="button" disabled=move || region_file.get().path.is_none()
                         on:click=move |_| set_region_file.update(|r| r.path = None)>"선택 해제"</button>
                 </nav>
-                <p class="hint">"선택 영역이 파일 범위를 벗어나면 Overpass를 사용합니다."</p>
+                <p class="hint">"선택 영역이 파일 범위를 벗어나면 Overpass를 사용합니다. 파일에는 범위가 사각형으로만 적혀 있으니, Geofabrik의 .poly 경계 파일(예: liechtenstein.poly)을 같은 폴더에 두면 실제 경계로 판단합니다."</p>
                 <label><input type="checkbox" prop:checked=move || region_file.get().layers.train_routes
                     on:change=move |ev| set_region_file.update(|r| r.layers.train_routes = leptos::event_target_checked(&ev))/>" 열차 노선 관계"</label>
                 <label><input type="checkbox" prop:checked=move || region_file.get().layers.roads

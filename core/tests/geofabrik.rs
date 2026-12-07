@@ -120,9 +120,66 @@ fn partial_coverage_falls_back_and_empty_covered_area_stays_local() {
         MapLayers::default(),
     );
     assert!(
-        incomplete.is_err(),
+        incomplete.expect("read").is_none(),
         "a missing track node must trigger the online fallback"
     );
+}
+
+/// A Geofabrik extract is cut along the region outline, but its header only
+/// keeps the rectangle around it: a `.poly` file next to it decides.
+#[test]
+fn an_outline_beside_the_file_limits_the_covered_area() {
+    let dir = std::env::temp_dir().join(format!("turnout-outline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let extract_path = dir.join("schaan-latest.osm.pbf");
+    std::fs::copy(fixture("schaan.osm.pbf"), &extract_path).expect("copy extract");
+    let outline = |east: f64| {
+        let poly = format!(
+            "schaan\n1\n 9.500 47.160\n {east} 47.160\n {east} 47.175\n 9.500 47.175\nEND\nEND\n"
+        );
+        std::fs::write(dir.join("schaan.poly"), poly).expect("write outline");
+        extract(&extract_path, AREA, MapLayers::default()).expect("read")
+    };
+    let covered = outline(9.520);
+    let cut = outline(9.510);
+    std::fs::write(dir.join("schaan.poly"), "schaan\n1\n 9.5 x\nEND\nEND\n").expect("write outline");
+    let broken = extract(&extract_path, AREA, MapLayers::default());
+    std::fs::remove_dir_all(&dir).expect("clean up");
+    assert!(covered.is_some());
+    assert!(cut.is_none(), "the selection reaches past the outline");
+    assert!(broken.is_err());
+}
+
+#[test]
+fn waterway_relations_keep_their_members_but_cut_water_areas_fall_back() {
+    let read = |bbox| {
+        extract(
+            &fixture("rivers.osm.pbf"),
+            bbox,
+            MapLayers {
+                water: true,
+                ..Default::default()
+            },
+        )
+        .expect("read")
+    };
+    let key = |kind: &str, id| (kind.to_owned(), id);
+    // The river relation runs on outside the file: only its member list.
+    let river = elements(&read((4.0, 4.0, 6.0, 6.0)).expect("covered"));
+    assert_eq!(
+        river[&key("relation", 1)]["members"],
+        serde_json::json!([
+            {"type":"way", "ref":2, "role":"main_stream"},
+            {"type":"way", "ref":99, "role":"main_stream"},
+        ])
+    );
+    assert!(river.contains_key(&key("way", 2)));
+    assert!(river.contains_key(&key("way", 1)));
+    // A lake needs all its rings; one was cut off with the region edge.
+    assert!(read((7.0, 7.0, 8.0, 8.0)).is_none());
+    // Like an Overpass bbox query, a lake around the whole selection has
+    // no node or edge inside it and is not returned.
+    assert!(elements(&read((1.5, 1.5, 2.5, 2.5)).expect("covered")).is_empty());
 }
 
 #[test]

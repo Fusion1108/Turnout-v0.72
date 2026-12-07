@@ -37,17 +37,24 @@ pub fn overpass_query(timeout: u32, bbox: (f64, f64, f64, f64)) -> String {
 }
 
 impl MapLayers {
-    /// Select route member lists without expanding cross-region routes.
+    /// Select route and waterway member lists without expanding relations
+    /// that can run far outside the area; water areas come with their rings.
     #[must_use]
     pub fn query(self, timeout: u32, (s, w, n, e): (f64, f64, f64, f64)) -> String {
         let b = format!("{s},{w},{n},{e}");
         let modes = MODE_KEYS.iter().map(|(k, _)| *k).collect::<Vec<_>>().join("|");
         let rail_mode = format!("[~\"^({modes})$\"~\"^yes$\"]");
         let roads = if self.roads { format!("way[highway]({b});") } else { String::new() };
-        let water = if self.water {
-            format!("nwr[natural=water]({b});nwr[waterway]({b});")
-        } else { String::new() };
-        let routes = if self.train_routes { format!("rel[route=train]({b});out body;") } else { String::new() };
+        let (water, water_lists) = if self.water {
+            (
+                format!("node[natural=water]({b});way[natural=water]({b});rel[natural=water][type=multipolygon]({b});\
+                         node[waterway]({b});way[waterway]({b});rel[waterway][type=multipolygon]({b});"),
+                format!("rel[natural=water][type!=multipolygon]({b});rel[waterway][type!=multipolygon]({b});"),
+            )
+        } else { (String::new(), String::new()) };
+        let route_list = if self.train_routes { format!("rel[route=train]({b});") } else { String::new() };
+        let lists = format!("{route_list}{water_lists}");
+        let routes = if lists.is_empty() { lists } else { format!("({lists});out body;") };
         format!(
             "[out:json][timeout:{timeout}];(\
              way[\"railway\"]({b});\
@@ -162,6 +169,18 @@ mod tests {
         assert!(q.contains("rel(bn.rail)[\"route\"=\"train\"]"));
         assert!(q.contains("way[\"building\"](50,8,50.1,8.1)"));
         assert!(q.ends_with("out geom;"));
+    }
+
+    #[test]
+    fn water_areas_bring_rings_but_waterway_relations_only_their_members() {
+        let q = MapLayers { water: true, ..MapLayers::default() }.query(60, (50.0, 8.0, 50.1, 8.1));
+        let (expanded, lists) = q.split_once("(._;>;);out body;").expect("expanded part");
+        assert!(expanded.contains("rel[waterway][type=multipolygon](50,8,50.1,8.1);"));
+        assert!(!expanded.contains("type!=multipolygon"));
+        assert_eq!(
+            lists,
+            "(rel[natural=water][type!=multipolygon](50,8,50.1,8.1);rel[waterway][type!=multipolygon](50,8,50.1,8.1););out body;"
+        );
     }
 
     #[test]
