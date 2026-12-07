@@ -17,6 +17,11 @@ use turnout_core::import::{blueprint_segments, import_orm, ImportExtras, ImportR
 use turnout_core::nrc1::NrclipFile;
 use turnout_core::types::{Clip, Track};
 
+/// How far (m) the game's count of one platform may differ from its length:
+/// a reused node near an end, and chords on curves.
+const PLATFORM_END_SLACK: f64 = 4.0;
+/// How far (m) a branch root may lie from its attachment point.
+const ATTACHMENT_SLACK: f64 = 0.5;
 const DATA_DIR_VAR: &str = "TURNOUT_FRANKFURT_OSM";
 const KMH_PER_MS: f64 = 3.6;
 /// Top speed (km/h) of the 400 km/h kind in a tunnel and on a bridge.
@@ -208,12 +213,42 @@ fn check_structure(c: &mut Checks, area: &str, a: &Imported) {
         let lone = g.track_ids.iter().filter(|&&id| !has_platform_neighbour(&by_id, id, g.id)).count();
         c.expect(lone == 0, format!("{area}: station {} has {lone} platform(s) of a single track node", g.name));
     }
+    // Branch roots lie where their attachments put them, as the game saves them.
+    let gaps = by_id.values().filter(|t| t.attached_to_id != 0).filter(|t| attachment_gap(&by_id, t).is_none_or(|g| g > ATTACHMENT_SLACK)).count();
+    c.expect(gaps == 0, format!("{area}: {gaps} branch(es) start away from their attachment point"));
+    // The game counts each station node with half the curve to either
+    // neighbour: that must add up to the platforms' own lengths.
+    for (g, report) in a.clip.station_groups.iter().zip(&a.report.stations) {
+        let counted = game_length(&by_id, g.id);
+        let planned: f64 = report.lengths_m.iter().sum();
+        let slack = PLATFORM_END_SLACK * report.lengths_m.len() as f64;
+        c.expect((counted - planned).abs() <= slack, format!("{area}: station {} counts {counted:.1} m in the game for {planned:.1} m of platforms", g.name));
+    }
     c.expect(a.report.signal_count == a.clip.signals.len() && a.report.signal_count > 0, format!("{area}: signals placed"));
     c.expect(a.clip.buildings.len() >= a.clip.station_groups.len(), format!("{area}: platform floors placed"));
 }
 
-/// A platform track node runs on to another node of its station: the game
-/// draws a platform along the track between two of them.
+/// Distance (m) from a branch root to the point its attachment names, along
+/// the parent's curve to its next node (from its previous one at a chain end).
+fn attachment_gap(by_id: &HashMap<i64, &Track>, t: &Track) -> Option<f64> {
+    let p = by_id.get(&t.attached_to_id)?;
+    let (a, b) = match by_id.get(&p.next_node) {
+        Some(n) => (*p, *n),
+        None => (*by_id.get(&p.prev_node)?, *p),
+    };
+    Some((t.x - a.x - t.attached_to_t * (b.x - a.x)).hypot(t.y - a.y - t.attached_to_t * (b.y - a.y)))
+}
+
+/// Length (m) the game gives a station: each track node with half the curve
+/// to either neighbour (as chords).
+fn game_length(by_id: &HashMap<i64, &Track>, station: i64) -> f64 {
+    by_id.values().filter(|t| t.station_group_id == station)
+        .map(|t| [t.prev_node, t.next_node].iter().filter_map(|n| by_id.get(n)).map(|n| (n.x - t.x).hypot(n.y - t.y) / 2.0).sum::<f64>())
+        .sum()
+}
+
+/// A platform track node runs on to another node of its station, so each
+/// platform has a node inside each of its ends.
 fn has_platform_neighbour(by_id: &HashMap<i64, &Track>, id: i64, station: i64) -> bool {
     by_id.get(&id).is_some_and(|t| {
         [t.prev_node, t.next_node].iter().any(|n| by_id.get(n).is_some_and(|o| o.station_group_id == station))

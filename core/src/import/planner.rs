@@ -14,7 +14,7 @@ use super::build::ClipParts;
 use super::catalog::{platform_floor_kind, TrackCatalog, Vertical};
 use super::crossings::{find_downgrades, Downgrade};
 use super::features::{parse_features, Features};
-use super::network::{Network, CUT_SNAP};
+use super::network::{Network, CUT_SNAP, PLATFORM_GUARD};
 use super::platforms::{find_stretches, Stretch};
 use super::settings::{DowngradeReport, ImportExtras, ImportReport, RequiredMod, TrackSource};
 use super::signals::{place_signals, SIGNAL_LABEL};
@@ -72,7 +72,8 @@ impl<'a> Planner<'a> {
         }
         let mut cuts: HashMap<usize, Vec<f64>> = HashMap::new();
         for s in &self.stretches {
-            cuts.entry(s.route).or_default().extend([s.start, s.end]);
+            let (a, b) = (s.start, s.end);
+            cuts.entry(s.route).or_default().extend([a - PLATFORM_GUARD, a + PLATFORM_GUARD, b - PLATFORM_GUARD, b + PLATFORM_GUARD]);
         }
         for d in &self.downgrades {
             cuts.entry(d.route).or_default().extend([d.start, d.end]);

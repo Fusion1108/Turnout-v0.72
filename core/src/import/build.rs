@@ -10,6 +10,7 @@ use crate::geo::{inverse_geodesic, merc_y_to_lat_rad};
 use crate::nrc1::NrclipFile;
 use crate::types::{Building, BuildingKind, Clip, Collection, ModMeta, Signal, StationGroup, Track, TrackKind};
 
+use super::geometry::{lerp, point_segment_dist, segment_param};
 use super::{OsmData, RouteData, RouteNodeInfo, BRANCH_OFFSET, EARTH_RADIUS, MODEL_VERSION, TRACK_TYPE_MEDIUM};
 
 pub(super) fn build_track_nodes(
@@ -134,21 +135,8 @@ pub(super) fn attach_branches(
             let Some(&parent_game_id) = junction_game_ids.get(&junction_orig) else { continue };
             let parent_node_id = parent_game_id;
 
-            // Compute t = 0.5 (center of parent node's shape polyline)
-            let t = 0.5;
-
-            // Determine branch direction relative to parent's next node
             let br_idx = node_idx[&branch_gid];
             let pi = node_idx[&parent_node_id];
-            let parent_next = track_nodes[pi].next_node;
-            let parent_prev = track_nodes[pi].prev_node;
-            let neighbor_node = if parent_next != 0 { parent_next }
-                else if parent_prev != 0 { parent_prev }
-                else { continue };
-            let qi = node_idx[&neighbor_node];
-            let seg_dx = track_nodes[qi].x - track_nodes[pi].x;
-            let seg_dy = track_nodes[qi].y - track_nodes[pi].y;
-
             let neighbor_gid = if is_start {
                 if route_game_nodes[ri].len() > 1 { route_game_nodes[ri][1].game_id } else { continue; }
             } else {
@@ -158,26 +146,54 @@ pub(super) fn attach_branches(
             let ni = node_idx[&neighbor_gid];
             let br_dx = track_nodes[ni].x - track_nodes[br_idx].x;
             let br_dy = track_nodes[ni].y - track_nodes[br_idx].y;
-            let dot = br_dx * seg_dx + br_dy * seg_dy;
-            let dir = if dot >= 0.0 { 1 } else { -1 };
 
             // Nudge branch root away from parent in ground meters.
             // Pipeline works in Mercator where distances are stretched by 1/cos(lat),
             // so scale the offset to achieve the desired ground-meter distance.
             let merc_offset = BRANCH_OFFSET / merc_y_to_lat_rad(track_nodes[br_idx].y).cos();
             let br_len = (br_dx * br_dx + br_dy * br_dy).sqrt().max(1e-10);
-            track_nodes[br_idx].x += (br_dx / br_len) * merc_offset;
-            track_nodes[br_idx].y += (br_dy / br_len) * merc_offset;
+            let root = (track_nodes[br_idx].x + (br_dx / br_len) * merc_offset, track_nodes[br_idx].y + (br_dy / br_len) * merc_offset);
+            let Some(att) = attachment(track_nodes, &node_idx, pi, root) else { continue };
+            // The root sits on the parent's curve where the branch joins it,
+            // as the game saves a switch, heading along or against the curve.
+            (track_nodes[br_idx].x, track_nodes[br_idx].y) = att.point;
 
-            // Set attachment fields
-            track_nodes[br_idx].attached_to_id = parent_node_id;
-            track_nodes[br_idx].attached_to_t = t;
-            track_nodes[br_idx].attached_to_direction = Some(dir);
-
-            let par_idx = node_idx[&parent_node_id];
-            track_nodes[par_idx].attached_by.push(branch_gid);
+            let dot = br_dx * att.heading.0 + br_dy * att.heading.1;
+            track_nodes[br_idx].attached_to_id = track_nodes[att.parent].node_id;
+            track_nodes[br_idx].attached_to_t = att.t;
+            track_nodes[br_idx].attached_to_direction = Some(if dot >= 0.0 { 1 } else { -1 });
+            track_nodes[att.parent].attached_by.push(branch_gid);
         }
     }
+}
+
+/// Where a branch joins its parent track, in the game's terms: the node
+/// whose curve holds the joining point (the curve to its next node, or from
+/// its previous one at the end of a chain), how far along that curve the
+/// point lies, and the curve's heading.
+struct Attachment {
+    parent: usize,
+    t: f64,
+    point: (f64, f64),
+    heading: (f64, f64),
+}
+
+/// The attachment of a branch root at `root` beside parent node `pi`, on
+/// whichever of the parent's two curves passes closer.
+fn attachment(nodes: &[Track], node_idx: &HashMap<i64, usize>, pi: usize, root: (f64, f64)) -> Option<Attachment> {
+    let at = |i: usize| (nodes[i].x, nodes[i].y);
+    let index = |id: i64| if id == 0 { None } else { node_idx.get(&id).copied() };
+    let (next, prev) = (index(nodes[pi].next_node), index(nodes[pi].prev_node));
+    // (node owning the curve, curve start, curve end)
+    let ahead = next.map(|n| (pi, pi, n));
+    let behind = prev.map(|p| (if next.is_some() { p } else { pi }, p, pi));
+    [ahead, behind].into_iter().flatten()
+        .min_by(|x, y| point_segment_dist(root, at(x.1), at(x.2)).total_cmp(&point_segment_dist(root, at(y.1), at(y.2))))
+        .map(|(parent, a, b)| {
+            let t = segment_param(root, at(a), at(b));
+            let (pa, pb) = (at(a), at(b));
+            Attachment { parent, t, point: lerp(pa, pb, t), heading: (pb.0 - pa.0, pb.1 - pa.1) }
+        })
 }
 
 /// Everything besides the tracks that goes into the blueprint's clip.

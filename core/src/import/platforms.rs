@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::catalog::{Category, Vertical};
 use super::features::{Features, Modes};
 use super::geometry::{bbox, point_in_ring, point_polyline_dist, Projection};
-use super::network::{Network, RouteInfo};
+use super::network::{Network, RouteInfo, CUT_SNAP};
 use super::settings::{PlatformLengths, StationImportSettings};
 
 /// Reach from a platform area's outline to the centre of a track it serves (m).
@@ -108,10 +108,27 @@ pub(super) fn find_stretches(net: &Network, f: &Features, s: &StationImportSetti
     }
     add_stop_stretches(net, f, s, &mut out);
     let stretches = split_at_switches(net, out);
-    match s.platform_lengths {
+    let sized = match s.platform_lengths {
         PlatformLengths::Uniform => uniform_lengths(net, &stretches, s),
         PlatformLengths::Mapped => stretches,
+    };
+    drop_overlaps(sized)
+}
+
+/// One platform per piece of track: where stretches on a route still overlap
+/// once their lengths are set (a mapped platform and a stop on the same
+/// track), the game would count the shared part once, so keep only the one
+/// found the surest way.
+fn drop_overlaps(mut stretches: Vec<Stretch>) -> Vec<Stretch> {
+    stretches.sort_by_key(|s| s.method);
+    let mut kept: Vec<Stretch> = Vec::with_capacity(stretches.len());
+    for s in stretches {
+        let shared = |k: &Stretch| s.end.min(k.end) - s.start.max(k.start);
+        if !kept.iter().any(|k| k.route == s.route && shared(k) > CUT_SNAP) {
+            kept.push(s);
+        }
     }
+    kept
 }
 
 fn stretch(net: &Network, run: &Run, source: Source, method: Method) -> Stretch {

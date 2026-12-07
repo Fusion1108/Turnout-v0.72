@@ -113,13 +113,25 @@ fn tram_stop_position_gets_default_length_platform() {
     assert!(clip.station_groups.iter().any(|s| s.name == "Hauptwache"));
 }
 
+/// The length the game gives a station: each of its track nodes counts with
+/// half the curve to either neighbour (measured on straight test track).
+fn game_length(clip: &Clip, station: i64) -> f64 {
+    let node = |id: i64| clip.tracks.iter().find(|n| n.node_id == id);
+    clip.tracks.iter().filter(|t| t.station_group_id == station)
+        .map(|t| [t.prev_node, t.next_node].iter().filter_map(|&n| node(n)).map(|n| (n.x - t.x).hypot(n.y - t.y) / 2.0).sum::<f64>())
+        .sum()
+}
+
 #[test]
 fn platforms_take_the_uniform_length_of_their_category() {
-    let (out, _) = import(&double_track_station(), &full());
-    let rail = out.report.stations.iter().find(|s| s.name.starts_with("테스트역2")).expect("rail station");
-    assert_eq!(rail.platforms, 2);
-    for len in &rail.lengths_m {
-        assert!((len - 362.0).abs() < 1.0, "rail platform length {len}");
+    let (out, clip) = import(&double_track_station(), &full());
+    for (name, platforms, length) in [("테스트역2", 2.0, 362.0), ("Hauptwache", 1.0, 62.0)] {
+        let report = out.report.stations.iter().find(|s| s.name.starts_with(name)).expect("station");
+        assert!(report.lengths_m.iter().all(|len| (len - length).abs() < 1.0), "{name}: {:?}", report.lengths_m);
+        // The game counts the platforms at their set length, not a curve more.
+        let station = clip.station_groups.iter().find(|g| g.name.starts_with(name)).expect("station group");
+        let counted = game_length(&clip, station.id);
+        assert!((counted - platforms * length).abs() < 2.0 * platforms, "{name}: the game counts {counted:.1} m");
     }
 }
 
@@ -240,9 +252,10 @@ fn signals_follow_the_sample_double_track_station() {
         let line: Vec<_> = sigs.iter().filter(|(k, x, _)| *k == PATH_KIND && (*x < west - 200.0 || *x > east + 200.0)).collect();
         assert!(!line.is_empty());
         assert!(line.iter().all(|(_, _, h)| *h == running), "line signals read by {running} trains: {line:?}");
-        // Starting signals at both platform ends, for trains leaving either way.
+        // Starting signals at both platform ends (a few meters past the
+        // station's end nodes), for trains leaving either way.
         for (end, leaving) in [(west, -1.0), (east, 1.0)] {
-            assert!(sigs.iter().any(|(k, x, h)| *k == PATH_KIND && (x - end).abs() < 3.0 && *h == leaving),
+            assert!(sigs.iter().any(|(k, x, h)| *k == PATH_KIND && (x - end).abs() < 5.0 && *h == leaving),
                 "starting signal at x = {end:.0} for trains heading {leaving}: {sigs:?}");
         }
     }
@@ -396,4 +409,30 @@ fn single_track_is_signalled_only_at_passing_points() {
             assert!((40.0..100.0).contains(&to_switch), "exit at {last:.0} waits {to_switch:.0} m before the switch");
         }
     }
+}
+
+/// How far (m) each branch root lies from the point its attachment names:
+/// `attached_to_t` along the parent's curve to its next node, or from its
+/// previous one at the end of its chain.
+fn attachment_gaps(clip: &Clip) -> Vec<f64> {
+    let node = |id: i64| clip.tracks.iter().find(|n| n.node_id == id);
+    clip.tracks.iter().filter(|t| t.attached_to_id != 0).filter_map(|t| {
+        let p = node(t.attached_to_id)?;
+        let (a, b) = match node(p.next_node) {
+            Some(n) => (p, n),
+            None => (node(p.prev_node)?, p),
+        };
+        let at = (a.x + t.attached_to_t * (b.x - a.x), a.y + t.attached_to_t * (b.y - a.y));
+        Some((t.x - at.0).hypot(t.y - at.1))
+    }).collect()
+}
+
+#[test]
+fn branches_join_where_their_roots_lie_as_in_the_games_own_station() {
+    let game = attachment_gaps(&fixture("sample_D_double"));
+    assert!(!game.is_empty() && game.iter().all(|&g| g < 0.1), "sample: {game:?}");
+    let (_, clip) = import(&single_track_line(), &full());
+    let ours = attachment_gaps(&clip);
+    assert_eq!(ours.len(), 2, "the loop joins the line at both ends");
+    assert!(ours.iter().all(|&g| g < 0.5), "ours: {ours:?}");
 }

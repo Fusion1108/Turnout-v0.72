@@ -105,11 +105,15 @@ pub(super) fn point_polyline_dist(p: (f64, f64), line: &[(f64, f64)]) -> f64 {
     line.windows(2).map(|w| point_segment_dist(p, w[0], w[1])).fold(f64::MAX, f64::min)
 }
 
-fn point_segment_dist(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+pub(super) fn point_segment_dist(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    dist(p, lerp(a, b, segment_param(p, a, b)))
+}
+
+/// Where along segment `a→b` (0 at `a`, 1 at `b`) the point nearest `p` lies.
+pub(super) fn segment_param(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len2 = dx * dx + dy * dy;
-    let t = if len2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-    dist(p, lerp(a, b, t))
+    if len2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// Whether a point lies inside a closed ring (even-odd rule).

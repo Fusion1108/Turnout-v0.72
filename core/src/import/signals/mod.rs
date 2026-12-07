@@ -241,11 +241,11 @@ fn switch_positions(net: &Network, tracks: &[Track], offsets: &[usize]) -> HashM
     for t in tracks.iter().filter(|t| t.attached_to_id != 0) {
         let Some(&(pr, pk)) = locate.get(&t.attached_to_id) else { continue };
         let kd = &net.routes[pr].knot_d;
-        // Branches are laid from the junction node itself (the game's
-        // `attached_to_t` of 0.5 is the node's own place, as in its saved
-        // stations), so the switch sits there.
-        let d = kd[pk];
+        // The game measures `attached_to_t` along the parent's curve to its
+        // next node, or from its previous one at the end of its chain.
+        let tt = t.attached_to_t;
         let has_next = pk + 1 < kd.len();
+        let d = if has_next { kd[pk] + tt * (kd[pk + 1] - kd[pk]) } else { kd[pk - 1] + tt * (kd[pk] - kd[pk - 1]) };
         // The attachment direction is taken along the parent's next segment,
         // or its previous one at the end of its chain.
         let branch_dir = t.attached_to_direction.map_or(1, |d| if d < 0 { -1 } else { 1 });

@@ -10,7 +10,7 @@ use crate::types::{Building, StationGroup, Track};
 use super::catalog::Category;
 use super::features::{ElementRef, Features, Names};
 use super::geometry::dist;
-use super::network::{Network, CUT_SNAP};
+use super::network::Network;
 use super::platforms::{Source, Stretch};
 use super::settings::{StationImportSettings, StationReport};
 
@@ -64,7 +64,7 @@ pub(super) fn build_stations(
         let mut points = Vec::new();
         for &si in &plan.stretches {
             let knots = stretch_knots(&stretches[si], idx);
-            for &ti in &knots {
+            for &ti in &knots.inner {
                 tracks[ti].station_group_id = id;
                 track_ids.push(tracks[ti].node_id);
                 points.push((tracks[ti].x, tracks[ti].y));
@@ -117,21 +117,37 @@ fn station_group(id: i64, name: Option<String>, track_ids: Vec<i64>, position: (
     }
 }
 
-/// Track list indices of the knots inside a stretch, in chain order.
-fn stretch_knots(st: &Stretch, idx: &TrackIndex<'_>) -> Vec<usize> {
-    let base = idx.offsets[st.route];
-    idx.net.routes[st.route].knot_d.iter().enumerate()
-        .filter(|(_, d)| **d >= st.start - CUT_SNAP && **d <= st.end + CUT_SNAP)
-        .map(|(k, _)| base + k)
-        .collect()
+/// Track list indices of the knots of a platform: those inside it in chain
+/// order, and its neighbours just outside each end, when there are any.
+struct PlatformKnots {
+    inner: Vec<usize>,
+    before: Option<usize>,
+    after: Option<usize>,
 }
 
-/// One concrete floor per platform track, covering the half curves around it.
-fn add_floors(knots: &[usize], tracks: &mut [Track], kind: i32, out: &mut Vec<Building>) {
-    let pos: Vec<(f64, f64)> = knots.iter().map(|&i| (tracks[i].x, tracks[i].y)).collect();
-    for (j, &ti) in knots.iter().enumerate() {
-        let from = if j == 0 { pos[0] } else { mid(pos[j - 1], pos[j]) };
-        let to = if j + 1 == pos.len() { pos[j] } else { mid(pos[j], pos[j + 1]) };
+fn stretch_knots(st: &Stretch, idx: &TrackIndex<'_>) -> PlatformKnots {
+    let base = idx.offsets[st.route];
+    let knot_d = &idx.net.routes[st.route].knot_d;
+    let first = knot_d.partition_point(|&d| d < st.start);
+    let end = knot_d.partition_point(|&d| d <= st.end);
+    PlatformKnots {
+        inner: (first..end).map(|k| base + k).collect(),
+        before: first.checked_sub(1).map(|k| base + k),
+        after: (end < knot_d.len()).then_some(base + end),
+    }
+}
+
+/// One concrete floor per platform track over its share of the curve, half
+/// way to each neighbour, as the game counts it to the station.
+fn add_floors(knots: &PlatformKnots, tracks: &mut [Track], kind: i32, out: &mut Vec<Building>) {
+    let at = |i: usize| (tracks[i].x, tracks[i].y);
+    let pos: Vec<(f64, f64)> = knots.inner.iter().map(|&i| at(i)).collect();
+    let (before, after) = (knots.before.map(at), knots.after.map(at));
+    for (j, &ti) in knots.inner.iter().enumerate() {
+        let prev = if j == 0 { before } else { Some(pos[j - 1]) };
+        let next = pos.get(j + 1).copied().or(after);
+        let from = prev.map_or(pos[j], |p| mid(p, pos[j]));
+        let to = next.map_or(pos[j], |n| mid(pos[j], n));
         if dist(from, to) < 1e-6 { continue; }
         let id = BUILDING_ID_BASE + out.len() as i64 + 1;
         tracks[ti].building_attached_by.get_or_insert_with(Vec::new).push(id);
