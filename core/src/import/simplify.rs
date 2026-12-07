@@ -8,6 +8,21 @@ use crate::hobby;
 
 use super::{RouteData, JUNCTION_ENDPOINT_SPACING, MAX_SPACING, SPLINE_TOLERANCE};
 
+/// Kept points closer than this (Mercator metres, about 5 m on the ground in
+/// central Europe) to the previous kept point are dropped unless they must
+/// stay: the game reads such a short segment beside a bend as a sharp kink.
+const MIN_KNOT_SPACING: f64 = 8.0;
+
+/// How strongly a point must be kept when another crowds it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Need {
+    Optional,
+    /// The first point of another layer: the change may move a few metres.
+    LayerChange,
+    /// Route ends and junctions stay where they are.
+    Fixed,
+}
+
 pub(super) fn simplify_routes(
     rd: &RouteData,
     node_layer: &HashMap<u64, i32>,
@@ -18,10 +33,14 @@ pub(super) fn simplify_routes(
             keep[0] = true;
             *keep.last_mut().expect("non-empty coords") = true;
 
-            // Force keep junction nodes and layer-change boundaries
+            // Force keep junction nodes and layer-change boundaries. Of the
+            // two points around a layer change, only the first of the new
+            // layer resists a crowding point.
+            let mut need: Vec<Need> = keep.iter().map(|&k| if k { Need::Fixed } else { Need::Optional }).collect();
             for (i, &nid) in route.iter().enumerate() {
                 if rd.junction_nodes.contains(&nid) {
                     keep[i] = true;
+                    need[i] = Need::Fixed;
                 }
                 if i > 0 {
                     let prev_layer = node_layer.get(&route[i - 1]).copied().unwrap_or(0);
@@ -29,6 +48,7 @@ pub(super) fn simplify_routes(
                     if prev_layer != cur_layer {
                         keep[i - 1] = true;
                         keep[i] = true;
+                        need[i] = need[i].max(Need::LayerChange);
                     }
                 }
             }
@@ -41,6 +61,7 @@ pub(super) fn simplify_routes(
 
             // Spline-first simplification
             spline_simplify(coords, &mut keep);
+            drop_crowded(coords, &need, &mut keep);
 
             coords.iter().enumerate()
                 .filter(|(i, _)| keep[*i])
@@ -78,6 +99,25 @@ fn keep_near_junction_endpoints(
                 break;
             }
         }
+    }
+}
+
+/// Drop kept points crowding the previous kept point: of two, the one less
+/// needed goes, the later one on a tie. Two fixed points both stay.
+fn drop_crowded(coords: &[(f64, f64)], need: &[Need], keep: &mut [bool]) {
+    let mut last = 0;
+    for i in 1..coords.len() {
+        if !keep[i] { continue; }
+        let (dx, dy) = (coords[i].0 - coords[last].0, coords[i].1 - coords[last].1);
+        let crowded = dx * dx + dy * dy < MIN_KNOT_SPACING * MIN_KNOT_SPACING;
+        if crowded && need[i] <= need[last] && need[i] != Need::Fixed {
+            keep[i] = false;
+            continue;
+        }
+        if crowded && need[last] < need[i] {
+            keep[last] = false;
+        }
+        last = i;
     }
 }
 
@@ -193,5 +233,25 @@ fn interpolate_along_polyline(
         let px = coords[oi].0 + (coords[oi + 1].0 - coords[oi].0) * local_t;
         let py = coords[oi].1 + (coords[oi + 1].1 - coords[oi].1) * local_t;
         result.push((usize::MAX, px, py));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kept(coords: &[(f64, f64)], need: &[Need]) -> Vec<usize> {
+        let mut keep = vec![true; coords.len()];
+        drop_crowded(coords, need, &mut keep);
+        (0..coords.len()).filter(|&i| keep[i]).collect()
+    }
+
+    #[test]
+    fn a_point_crowding_a_junction_gives_way() {
+        use Need::{Fixed, LayerChange, Optional};
+        let line = [(0.0, 0.0), (3.0, 0.0), (40.0, 0.0), (42.0, 0.0), (80.0, 0.0)];
+        assert_eq!(kept(&line, &[Fixed, Optional, Optional, Optional, Fixed]), [0, 2, 4]);
+        assert_eq!(kept(&line, &[Fixed, LayerChange, Optional, Fixed, Fixed]), [0, 3, 4]);
+        assert_eq!(kept(&line, &[Fixed, Fixed, Optional, LayerChange, Fixed]), [0, 1, 3, 4]);
     }
 }

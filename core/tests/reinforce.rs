@@ -154,6 +154,15 @@ fn a_single_track_stub_end_gets_no_new_tracks() {
     assert!(end.rows[0].rule.starts_with("(1)") && end.rows[0].plan.starts_with("증설 안 함"), "{end:#?}");
 }
 
+#[test]
+fn a_station_without_a_name_is_named_by_its_place() {
+    let report = analysis(&single_line().replace("\"종착역\"", "\"\""));
+    let unnamed = report.stations.iter().find(|s| s.name.starts_with("이름 없는 역 (")).expect("named by its place");
+    assert_eq!(unnamed.shape, "두단식", "{unnamed:#?}");
+    let rows = report.stations.iter().flat_map(|s| &s.rows);
+    assert!(rows.clone().all(|r| !r.toward.trim().is_empty()), "{report:#?}");
+}
+
 /// The written tracks, signals and stations, in an order independent of
 /// how the import happened to number them (rounded to centimetres).
 fn layout(out: &ImportOutput) -> (Vec<String>, Vec<String>, Vec<String>) {

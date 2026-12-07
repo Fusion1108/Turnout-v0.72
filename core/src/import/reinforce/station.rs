@@ -41,6 +41,10 @@ const METERS_PER_DEGREE: f64 = 111_320.0;
 const BRANCH_SPEED: &str = "추정 ≈110 km/h (템플릿 Medium speed 분기 곡선반경 ≈970–1040 m, 실제 선로 종류에서도 반경 같음) — 미검증";
 const SPACE_UNCHECKED: &str = "미검증 (도로·물 조회 전)";
 const BUILDINGS_UNCHECKED: &str = "건물 충돌 미검사";
+/// Name of a station OSM gives no name.
+const UNNAMED: &str = "이름 없는 역";
+/// Where an undecided row points: no direction could be told.
+const UNKNOWN_TOWARD: &str = "방향 미상";
 const NEW_SIGNALS: &str = "새 분기 앞 진입 신호·새 선로 출발 신호·일방통행 신호 추가, 이어지는 본선 신호 재배치 필요 (3단계에서 계산)";
 
 /// A station of the import as the analysis sees it.
@@ -51,8 +55,17 @@ pub(super) struct Station {
 }
 
 impl Station {
+    /// A station without an OSM name is named by its place, so rows and
+    /// neighbours can still point at it.
     pub fn new(group: &StationGroup, members: Vec<usize>) -> Self {
-        Self { name: group.name.clone(), members, centre: group.position.unwrap_or_default() }
+        let centre = group.position.unwrap_or_default();
+        let name = if group.name.trim().is_empty() {
+            let (lat, lon) = lat_lon(centre);
+            format!("{UNNAMED} ({lat:.5}, {lon:.5})")
+        } else {
+            group.name.clone()
+        };
+        Self { name, members, centre }
     }
 }
 
@@ -322,7 +335,7 @@ impl Look<'_> {
 
     fn unknown_row(&self, reason: &str) -> DirectionRow {
         DirectionRow {
-            toward: "-".into(),
+            toward: UNKNOWN_TOWARD.into(),
             status: "판정 불가".into(),
             rule: "분석만 (자동 건설 안 함)".into(),
             plan: "만들지 않음".into(),
