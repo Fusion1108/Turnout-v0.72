@@ -328,8 +328,15 @@ pub fn Map(
     let preview_timeout = store_value::<Option<i32>>(None);
     let cached_json = store_value::<Option<String>>(None);
     let cached_bbox = store_value::<Option<(f64, f64, f64, f64)>>(None);
+    let source_changed = leptos::create_trigger();
+    crate::tauri::listen_to_events(&["import-source-changed"], move |_| {
+        cached_json.set_value(None);
+        cached_bbox.set_value(None);
+        source_changed.notify();
+    });
 
     create_effect(move |_| {
+        source_changed.track();
         let current_bbox = bbox.get();
         if current_bbox.is_none() {
             map_set_geojson("preview", empty_geojson());

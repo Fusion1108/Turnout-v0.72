@@ -19,6 +19,8 @@ mod build;
 mod catalog;
 mod crossings;
 mod features;
+#[cfg(feature = "geofabrik")]
+pub mod geofabrik;
 mod geometry;
 mod join;
 mod network;
@@ -35,7 +37,7 @@ mod stations;
 use build::{attach_branches, build_track_nodes, serialize_to_nrclip};
 use planner::Planner;
 pub use catalog::{Category, TrackCatalog, TRACKPACK_SPEEDS_KMH, TRACKPACK_WORKSHOP_ID};
-pub use overpass::{is_too_heavy, merge_overpass_json, overpass_query, overpass_query_extended, parts, quarters};
+pub use overpass::{is_too_heavy, merge_overpass_json, overpass_query, overpass_query_extended, parts, quarters, RegionFileSettings, MapLayers};
 pub use join::{blueprint_lines, blueprint_segments, Segment};
 pub use reinforce::{Bottleneck, DirectionRow, ReinforcementReport, StationAnalysis};
 pub use settings::{DowngradeReport, ImportExtras, ImportReport, PlatformLengths, ReinforceOptions, RequiredMod, StationImportSettings, StationReport, TrackSource};

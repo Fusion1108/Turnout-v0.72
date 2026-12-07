@@ -25,6 +25,22 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const ANSWER_TIMEOUT: Duration = Duration::from_mins(10);
 
 #[tauri::command]
+pub async fn pick_region_file(app: tauri::AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let file = app.dialog().file().add_filter("OpenStreetMap (.osm.pbf)", &["pbf"]).blocking_pick_file()?;
+    Some(file.to_string())
+}
+
+#[tauri::command]
+pub async fn read_region_file(app: tauri::AppHandle, bbox: (f64, f64, f64, f64)) -> CommandResult<Option<String>> {
+    let region = crate::settings::load(&app).region_file;
+    let Some(path) = region.path else { return Ok(None) };
+    tauri::async_runtime::spawn_blocking(move || {
+        turnout_core::import::geofabrik::extract(std::path::Path::new(&path), bbox, region.layers)
+    }).await.map_err(|e| CommandError::Other(e.to_string()))?.map_err(Into::into)
+}
+
+#[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
 pub async fn fetch_overpass(query: String) -> CommandResult<String> {
     let client = reqwest::Client::builder()

@@ -12,28 +12,57 @@ use super::features::MODE_KEYS;
 /// is fetched again in quarters.
 pub const TOO_HEAVY_MARKS: [&str; 2] = ["Query timed out", "out of memory"];
 
+/// Optional map layers, available for local and online imports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MapLayers {
+    pub train_routes: bool,
+    pub roads: bool,
+    pub water: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct RegionFileSettings {
+    pub path: Option<String>,
+    pub layers: MapLayers,
+}
+
 /// Overpass query for the railway ways in a bbox plus the station data around
 /// them: stops and platforms of rail modes, and the `stop_area` / platform
 /// relations holding them. Bus stops and their stop areas are left out.
 #[must_use]
-pub fn overpass_query(timeout: u32, (s, w, n, e): (f64, f64, f64, f64)) -> String {
-    let b = format!("{s},{w},{n},{e}");
-    let modes = MODE_KEYS.iter().map(|(k, _)| *k).collect::<Vec<_>>().join("|");
-    let rail_mode = format!("[~\"^({modes})$\"~\"^yes$\"]");
-    format!(
-        "[out:json][timeout:{timeout}];(\
-         way[\"railway\"]({b});\
-         node[\"railway\"~\"^(station|halt|tram_stop|stop)$\"]({b});\
-         node[\"public_transport\"~\"^(station|stop_position|platform)$\"]{rail_mode}({b});\
-         way[\"public_transport\"=\"platform\"]{rail_mode}({b});\
-         way[\"highway\"=\"platform\"]{rail_mode}({b});\
-         relation[\"railway\"=\"platform\"]({b});\
-         )->.rail;(\
-         .rail;\
-         rel(bn.rail)[\"public_transport\"~\"^(stop_area|platform)$\"];\
-         rel(bw.rail)[\"public_transport\"~\"^(stop_area|platform)$\"];\
-         );(._;>;);out body;"
-    )
+pub fn overpass_query(timeout: u32, bbox: (f64, f64, f64, f64)) -> String {
+    MapLayers::default().query(timeout, bbox)
+}
+
+impl MapLayers {
+    /// Select route member lists without expanding cross-region routes.
+    #[must_use]
+    pub fn query(self, timeout: u32, (s, w, n, e): (f64, f64, f64, f64)) -> String {
+        let b = format!("{s},{w},{n},{e}");
+        let modes = MODE_KEYS.iter().map(|(k, _)| *k).collect::<Vec<_>>().join("|");
+        let rail_mode = format!("[~\"^({modes})$\"~\"^yes$\"]");
+        let roads = if self.roads { format!("way[highway]({b});") } else { String::new() };
+        let water = if self.water {
+            format!("nwr[natural=water]({b});nwr[waterway]({b});")
+        } else { String::new() };
+        let routes = if self.train_routes { format!("rel[route=train]({b});out body;") } else { String::new() };
+        format!(
+            "[out:json][timeout:{timeout}];(\
+             way[\"railway\"]({b});\
+             node[\"railway\"~\"^(station|halt|tram_stop|stop)$\"]({b});\
+             node[\"public_transport\"~\"^(station|stop_position|platform)$\"]{rail_mode}({b});\
+             way[\"public_transport\"=\"platform\"]{rail_mode}({b});\
+             way[\"highway\"=\"platform\"]{rail_mode}({b});\
+             relation[\"railway\"=\"platform\"]({b});\
+             )->.rail;(\
+             .rail;\
+             rel(bn.rail)[\"public_transport\"~\"^(stop_area|platform)$\"];\
+             rel(bw.rail)[\"public_transport\"~\"^(stop_area|platform)$\"];\
+             {roads}{water});(._;>;);out body;{routes}"
+        )
+    }
 }
 
 /// [`overpass_query`] plus what station reinforcement needs: buildings and

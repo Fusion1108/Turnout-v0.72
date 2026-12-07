@@ -14,3 +14,10 @@ shapefile = "0.6"
 url = "2.5.8"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 zstd-pure-rs = "0.1"
+
+[features]
+geofabrik = ["dep:osmpbf"]
+
+[dependencies.osmpbf]
+version = "0.3.8"
+optional = true
