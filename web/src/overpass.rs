@@ -9,13 +9,16 @@ type Bbox = (f64, f64, f64, f64);
 
 /// Times a part may be quartered (2 → a 10 km part down to 2.5 km).
 const MAX_SPLIT_DEPTH: u32 = 2;
-/// Pauses in a row for a busy server before giving up.
-const MAX_BUSY_WAITS: u32 = 4;
+/// Pauses in a row for a busy server before giving up (about 10 minutes).
+const MAX_BUSY_WAITS: u32 = 7;
 /// The first pause; each next one is twice as long (15, 30, 60, 120 s), as
-/// the servers ask of a client they turn away.
+/// the servers ask of a client they turn away, up to `MAX_BUSY_WAIT_SECS`.
 const FIRST_BUSY_WAIT_SECS: i32 = 15;
+const MAX_BUSY_WAIT_SECS: i32 = 120;
+/// Doublings past this would only be capped (and could overflow).
+const MAX_DOUBLINGS: u32 = 4;
 const BUSY_MARK: &str = "busy";
-const BUSY_MESSAGE: &str = "Overpass 서버가 붐빕니다 — 1–2분 뒤에 다시 시도하세요";
+const BUSY_MESSAGE: &str = "Overpass 서버가 모두 붐비거나 멈춰 있습니다 — 10–30분 뒤에 다시 시도하세요";
 const TOO_LARGE_MESSAGE: &str = "영역이 너무 커서 서버가 처리하지 못했습니다 — 더 작은 타일이나 영역을 고르세요";
 
 /// One area still to fetch: how often it was quartered, and whether it was
@@ -65,7 +68,7 @@ pub async fn fetch_area(bbox: Bbox, status: WriteSignal<String>) -> Result<Strin
 
 /// Pause before asking a busy server again, keeping the parts already fetched.
 async fn wait_for_server(attempt: u32, done: usize, status: WriteSignal<String>) {
-    let secs = FIRST_BUSY_WAIT_SECS << (attempt - 1);
+    let secs = (FIRST_BUSY_WAIT_SECS << (attempt - 1).min(MAX_DOUBLINGS)).min(MAX_BUSY_WAIT_SECS);
     status.set(format!(
         "서버가 붐벼서 {secs}초 뒤 다시 시도합니다 ({attempt}/{MAX_BUSY_WAITS}, 받은 조각 {done}개는 그대로 둡니다)"
     ));

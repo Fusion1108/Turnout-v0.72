@@ -8,9 +8,8 @@ use crate::server_core::USER_AGENT;
 /// Public Overpass servers with worldwide data, tried in turn: a busy,
 /// unreachable or failing one (HTTP 429, 502, 504, or an error page) hands
 /// the query to the next.
-const OVERPASS_URLS: [&str; 5] = [
+const OVERPASS_URLS: [&str; 4] = [
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.osm.jp/api/interpreter",
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
@@ -96,7 +95,7 @@ mod tests {
 
     #[test]
     fn servers_are_named_by_their_host() {
-        assert_eq!(host(OVERPASS_URLS[2]), "maps.mail.ru");
+        assert_eq!(host(OVERPASS_URLS[1]), "maps.mail.ru");
     }
 
     #[test]
