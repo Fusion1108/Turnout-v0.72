@@ -104,8 +104,11 @@ impl<'a> Planner<'a> {
             report.stations = out.reports;
         }
         if self.extras.place_signals {
-            parts.signals = place_signals(&self.net, tracks, &offsets, &self.stretches, &self.features, &self.extras.settings);
+            let plan = place_signals(&self.net, tracks, &offsets, &self.stretches, &self.features, &self.extras.settings);
+            parts.signals = plan.signals;
             report.signal_count = parts.signals.len();
+            report.protected_single_track = plan.protected_routes;
+            report.unresolved_single_track = plan.unresolved;
             report.signal_kind = SIGNAL_LABEL.to_string();
         }
         Ok((parts, report))

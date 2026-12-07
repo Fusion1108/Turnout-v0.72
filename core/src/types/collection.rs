@@ -117,7 +117,10 @@ impl NrclipRead for Clip {
             let mut v = Vec::with_capacity(count);
             for _ in 0..count { v.push(Signal::nrclip_read(r, ver)?); }
             v
-        } else { vec![] };
+        } else {
+            // Older blueprints keep each signal inside its track.
+            tracks.iter().flat_map(|t| t.embedded_signals.iter().flatten().cloned()).collect()
+        };
 
         let station_groups = if ver >= 66 {
             let count = r.read_varint()? as usize;

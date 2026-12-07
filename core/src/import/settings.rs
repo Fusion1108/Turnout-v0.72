@@ -150,6 +150,11 @@ pub struct ImportReport {
     pub signal_count: usize,
     /// The game signal type placed, e.g. "Path signal".
     pub signal_kind: String,
+    /// Two-way single-track routes signalled only at their passing points.
+    pub protected_single_track: usize,
+    /// Two-way single track left with signals all along it, because a
+    /// parallel track there could not be told to be a passing point, `(lat, lon)`.
+    pub unresolved_single_track: Vec<(f64, f64)>,
     pub required_mods: Vec<RequiredMod>,
     /// Track kinds laid, e.g. "rail 250km/h × 412 nodes".
     pub track_kinds: Vec<String>,

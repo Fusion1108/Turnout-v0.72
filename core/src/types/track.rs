@@ -1,7 +1,7 @@
 use crate::error::Result;
 use std::fmt;
 use crate::wire::{PayloadReader, PayloadWriter};
-use super::{NrclipRead, NrclipWrite};
+use super::{NrclipRead, NrclipWrite, Signal};
 
 #[derive(Debug, Clone)]
 pub struct Conflict {
@@ -43,7 +43,8 @@ pub struct Track {
     pub tangential: Option<u8>,
     pub limited_shapes: Option<u8>,
     pub conflicts: [Vec<Conflict>; 4],
-    pub embedded_signals: Option<Vec<i64>>,
+    /// Signals stored inside their track by blueprints before version 198.
+    pub embedded_signals: Option<Vec<Signal>>,
     pub signal_ids: Option<Vec<i64>>,
     pub attached_to_id: i64,
     pub attached_to_t: f64,
@@ -160,7 +161,12 @@ impl NrclipRead for Track {
 
         // Signal area
         let embedded_signals = if (32..=197).contains(&ver) {
-            Some(r.read_vec_set_i64()?)
+            let count = r.read_varint()? as usize;
+            let mut signals = Vec::with_capacity(count);
+            for _ in 0..count {
+                signals.push(Signal::nrclip_read(r, ver)?);
+            }
+            Some(signals)
         } else {
             None
         };
@@ -261,7 +267,11 @@ impl NrclipWrite for Track {
 
         // Signal area
         if (32..=197).contains(&ver) {
-            w.write_vec_set_i64(self.embedded_signals.as_deref().unwrap_or(&[]));
+            let signals = self.embedded_signals.as_deref().unwrap_or(&[]);
+            w.write_varint(signals.len() as u64);
+            for signal in signals {
+                signal.nrclip_write(w, ver);
+            }
         }
         if ver >= 198 {
             w.write_vec_set_i64(self.signal_ids.as_deref().unwrap_or(&[]));

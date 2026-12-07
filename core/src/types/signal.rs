@@ -34,8 +34,9 @@ impl NrclipRead for Signal {
         let signal_textures_hash = if ver >= 211 { Some(r.read_varint()?) } else { None };
         let pos_track_id = if ver >= 32 { r.read_i64z()? } else { 0 };
         let pos_t = if ver >= 32 { r.read_f64()? } else { 0.0 };
-        if (32..205).contains(&ver) { r.read_i32z()?; }
-        let dir_a = if ver >= 205 { Some(r.read_raw_u8()? as i8) } else { None };
+        // Before version 205 one facing value stood where the two directions are now.
+        let old_facing = if (32..205).contains(&ver) { Some(r.read_i32z()? as i8) } else { None };
+        let dir_a = if ver >= 205 { Some(r.read_raw_u8()? as i8) } else { old_facing };
         let dir_b = if ver >= 205 { Some(r.read_raw_u8()? as i8) } else { None };
         let side = if ver >= 32 { r.read_i32z()? } else { 0 };
         let size = if ver >= 214 { Some(r.read_i32z()?) } else { None };
@@ -66,7 +67,7 @@ impl NrclipWrite for Signal {
         if ver >= 211 { w.write_varint(self.signal_textures_hash.unwrap_or(0)); }
         if ver >= 32 { w.write_i64z(self.pos_track_id); }
         if ver >= 32 { w.write_f64(self.pos_t); }
-        if (32..205).contains(&ver) { w.write_i32z(0); }
+        if (32..205).contains(&ver) { w.write_i32z(i32::from(self.dir_a.unwrap_or(0))); }
         if ver >= 205 {
             w.write_raw_u8(self.dir_a.unwrap_or(0) as u8);
             w.write_raw_u8(self.dir_b.unwrap_or(0) as u8);
@@ -88,5 +89,29 @@ impl NrclipWrite for Signal {
             for &t in tags { w.write_varint(t); }
         }
         if ver >= 204 { w.write_varint(self.scripts.unwrap_or(0)); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Blueprints before version 205 (such as community station packs saved
+    /// at version 71) keep one facing value where the two directions are now.
+    #[test]
+    fn old_facing_value_reads_back_as_the_first_direction() {
+        const OLD_VERSION: u32 = 71;
+        let signal = Signal {
+            id: 2000, kind_enum: None, name: None, kind: 4, signal_textures_hash: None,
+            pos_track_id: 1900, pos_t: 0.25, dir_a: Some(-1), dir_b: None, side: 0,
+            size: None, rotate: None, custom_alert_wait: Some(0), alert_wait: Some(1800),
+            match_block_facing: Some(1), check_beyond_stops: None, filter: Some(0),
+            filter_exception_tags: Some(Vec::new()), scripts: None,
+        };
+        let mut w = PayloadWriter::new();
+        signal.nrclip_write(&mut w, OLD_VERSION);
+        let bytes = w.into_bytes();
+        let back = Signal::nrclip_read(&mut PayloadReader::new(&bytes), OLD_VERSION).expect("reads back");
+        assert_eq!((back.pos_track_id, back.pos_t, back.dir_a, back.kind), (1900, 0.25, Some(-1), 4));
     }
 }

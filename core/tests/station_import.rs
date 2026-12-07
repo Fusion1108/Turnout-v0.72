@@ -299,3 +299,101 @@ fn stations_and_signals_can_be_switched_off() {
     assert!(out.report.stations.is_empty());
     assert!(clip.tracks.iter().all(|t| t.station_group_id == 0));
 }
+
+/// A 6 km east–west single track with a passing loop north of it at
+/// x = 2700..3400 (an island platform between the tracks) and a halt with one
+/// side platform at x = 900..1100.
+fn single_track_line() -> String {
+    let mut el = Vec::new();
+    let rail = json!({"railway": "rail", "maxspeed": "120"});
+    let main: Vec<u64> = (0..=60u32).map(|i| 5000 + u64::from(i)).collect();
+    el.extend(main.iter().map(|&id| node(id, (id - 5000) as f64 * 100.0, 0.0, &json!({}))));
+    el.push(way(1, &main, &rail));
+    let loop_nodes: Vec<u64> = (28..=33u64).map(|i| 6000 + i).collect();
+    el.extend(loop_nodes.iter().map(|&id| node(id, (id - 6000) as f64 * 100.0, 5.0, &json!({}))));
+    let loop_way: Vec<u64> = [5027].into_iter().chain(loop_nodes).chain([5034]).collect();
+    el.push(way(2, &loop_way, &rail));
+    let platform = |id: u64, x0: f64, x1: f64, y0: f64, y1: f64, el: &mut Vec<Value>| {
+        let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+        el.extend(corners.iter().enumerate().map(|(i, &(x, y))| node(id * 10 + i as u64, x, y, &json!({}))));
+        let ring: Vec<u64> = (0..4).chain([0]).map(|i| id * 10 + i).collect();
+        el.push(way(id, &ring, &json!({"railway": "platform", "public_transport": "platform", "train": "yes"})));
+    };
+    platform(700, 2950.0, 3150.0, 1.5, 3.5, &mut el);
+    platform(800, 900.0, 1100.0, -4.0, -2.0, &mut el);
+    for (rel, way_id, name) in [(21, 700, "교행역"), (22, 800, "간이역")] {
+        el.push(json!({"type": "relation", "id": rel, "members": [{"type": "way", "ref": way_id, "role": "platform"}],
+            "tags": {"public_transport": "stop_area", "name": name}}));
+    }
+    json!({"elements": el}).to_string()
+}
+
+/// Node ids of the chain holding the westmost track node: the main track.
+fn main_chain(clip: &Clip) -> HashSet<i64> {
+    let by_id: HashMap<i64, &Track> = clip.tracks.iter().map(|t| (t.node_id, t)).collect();
+    let west = clip.tracks.iter().min_by(|a, b| a.x.total_cmp(&b.x)).expect("tracks");
+    let mut chain = HashSet::from([west.node_id]);
+    let mut next = west.next_node.max(west.prev_node);
+    while let Some(t) = by_id.get(&next).filter(|t| chain.insert(t.node_id)) {
+        next = if chain.contains(&t.next_node) { t.prev_node } else { t.next_node };
+    }
+    chain
+}
+
+/// A placed signal: kind, distance east of the line's west end, the heading
+/// (+1 east, -1 west) of the trains that read it, and whether it stands on
+/// the main track.
+#[derive(Debug, Clone, Copy)]
+struct Placed {
+    kind: i32,
+    x: f64,
+    reads: f64,
+    main: bool,
+}
+
+fn placed_signals(clip: &Clip) -> Vec<Placed> {
+    let main = main_chain(clip);
+    let west = clip.tracks.iter().map(|t| t.x).fold(f64::MAX, f64::min);
+    clip.signals.iter().map(|s| Placed {
+        kind: s.kind,
+        x: x_at(clip, s.pos_track_id, s.pos_t) - west,
+        reads: -f64::from(s.dir_a.unwrap_or(0)) * chain_east(clip, s.pos_track_id),
+        main: main.contains(&s.pos_track_id),
+    }).collect()
+}
+
+#[test]
+fn single_track_is_signalled_only_at_passing_points() {
+    for left_hand in [false, true] {
+        let mut extras = full();
+        extras.settings.left_hand_traffic = left_hand;
+        let (out, clip) = import(&single_track_line(), &extras);
+        assert_eq!(out.report.unresolved_single_track, Vec::<(f64, f64)>::new());
+        assert_eq!(out.report.protected_single_track, 1);
+        let sigs = placed_signals(&clip);
+        let paths: Vec<&Placed> = sigs.iter().filter(|s| s.kind == PATH_KIND).collect();
+        // No path signal on the single track, nor at the one-platform halt.
+        assert!(paths.iter().all(|s| (2700.0..3400.0).contains(&s.x)), "{paths:?}");
+        // Each track of the loop is worked one way: keep right (or left).
+        let (main_dir, loop_dir) = if left_hand { (-1.0, 1.0) } else { (1.0, -1.0) };
+        let own = |s: &Placed| if s.main { main_dir } else { loop_dir };
+        let one_ways = |main: bool| sigs.iter().filter(move |s| s.kind == ONE_WAY_KIND && s.main == main);
+        for main in [true, false] {
+            // Wrong-way trains are kept off each track at both of its ends.
+            let stops: Vec<f64> = one_ways(main).filter(|s| s.reads == -own(s)).map(|s| s.x).collect();
+            assert!(stops.iter().any(|&x| x < 2720.0) && stops.iter().any(|&x| x > 3380.0), "one-ways {stops:?}");
+            assert!(one_ways(main).all(|s| s.reads == -own(s)));
+        }
+        // Signals for the wrong way stand only where a one-way stops it too.
+        for s in paths.iter().filter(|s| s.reads != own(s)) {
+            assert!(!s.main && one_ways(false).any(|o| o.reads == s.reads && (o.x - s.x).abs() < 10.0), "{s:?}");
+        }
+        // Trains wait for the single track clear of the other track's switch.
+        for main in [true, false] {
+            let dir = if main { main_dir } else { loop_dir };
+            let last = paths.iter().filter(|s| s.main == main && s.reads == dir).map(|s| s.x * dir).fold(f64::MIN, f64::max) * dir;
+            let to_switch = if dir > 0.0 { 3400.0 - last } else { last - 2700.0 };
+            assert!((40.0..100.0).contains(&to_switch), "exit at {last:.0} waits {to_switch:.0} m before the switch");
+        }
+    }
+}

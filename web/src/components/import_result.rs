@@ -40,7 +40,9 @@ fn downgrade_item(d: &DowngradeReport) -> impl IntoView {
 
 #[component]
 pub fn ImportResult(report: ImportReport) -> impl IntoView {
-    let ImportReport { stations, downgrades, signal_count, signal_kind, required_mods, track_kinds, joints } = report;
+    let ImportReport {
+        stations, downgrades, signal_count, signal_kind, protected_single_track, unresolved_single_track, required_mods, track_kinds, joints,
+    } = report;
     let flagged = stations.iter().filter(|s| s.methods.contains(&GUESSED_METHOD)).count();
     view! {
         <section id="import-result">
@@ -63,6 +65,14 @@ pub fn ImportResult(report: ImportReport) -> impl IntoView {
             {(signal_count > 0).then(|| view! {
                 <h3>"신호"</h3>
                 <p>{format!("{signal_kind} × {signal_count}")}</p>
+            })}
+            {(protected_single_track > 0).then(|| view! {
+                <p class="hint">{format!("양방향 단선 {protected_single_track}개 구간: 교행 지점 사이 단선에는 신호를 두지 않아 마주 오는 열차가 같은 단선에 함께 들어가지 않습니다.")}</p>
+            })}
+            {(!unresolved_single_track.is_empty()).then(|| view! {
+                <h3>{format!("단선 교착 방지 미해결 구간 {}곳", unresolved_single_track.len())}</h3>
+                <p class="hint">"교행 지점인지 판단하지 못해 예전처럼 양방향 신호를 그대로 두었습니다. 마주 오는 열차가 단선 중간에서 멈출 수 있으니 게임에서 확인하세요."</p>
+                <ul>{unresolved_single_track.iter().map(|&(lat, lon)| view! { <li>{format!("{lat:.5}, {lon:.5}")}</li> }).collect_view()}</ul>
             })}
             {(!track_kinds.is_empty()).then(|| view! {
                 <h3>"트랙 종류"</h3>
