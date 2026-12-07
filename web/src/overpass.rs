@@ -76,7 +76,9 @@ fn explain(error: &str) -> String {
     if is_too_heavy(error) {
         TOO_LARGE_MESSAGE.to_string()
     } else if error.contains(BUSY_MARK) {
-        BUSY_MESSAGE.to_string()
+        // Keep each server's own error, so a down server can be told from a busy one.
+        let detail = error.split_once('[').and_then(|(_, rest)| rest.split_once(']')).map_or("", |(d, _)| d);
+        format!("{BUSY_MESSAGE}\n서버별 오류: {detail}")
     } else {
         error.to_string()
     }

@@ -5,40 +5,52 @@ use turnout_core::import::is_too_heavy;
 use crate::error::{CommandError, CommandResult};
 use crate::server_core::USER_AGENT;
 
-/// Public Overpass servers, tried in turn: a busy or failing one (HTTP 429,
-/// 502, 504, or an error page) hands the query to the next.
-const OVERPASS_URLS: [&str; 3] = [
+/// Public Overpass servers with worldwide data, tried in turn: a busy,
+/// unreachable or failing one (HTTP 429, 502, 504, or an error page) hands
+/// the query to the next.
+const OVERPASS_URLS: [&str; 5] = [
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.osm.jp/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
 ];
 /// How Overpass reports a failed query inside a JSON answer (`"remark"`
 /// is also a possible OSM tag key, so the runtime error text is matched too).
 const RUNTIME_ERROR_REMARKS: [&str; 2] = ["\"remark\": \"runtime error", "\"remark\":\"runtime error"];
-/// Attempts over all servers before giving up.
-const MAX_ATTEMPTS: u32 = 5;
-/// The wait before each retry grows by this much.
-const RETRY_STEP: Duration = Duration::from_secs(2);
+/// Pause before asking the next server.
+const NEXT_SERVER_PAUSE: Duration = Duration::from_secs(1);
+/// A server that does not take the connection by then is skipped.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Longest wait for one answer, well past the longest query timeout.
+const ANSWER_TIMEOUT: Duration = Duration::from_mins(10);
 
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
 pub async fn fetch_overpass(query: String) -> CommandResult<String> {
-    let client = reqwest::Client::new();
-    let mut last_error = String::new();
-    for (attempt, url) in (0..MAX_ATTEMPTS).zip(OVERPASS_URLS.iter().cycle()) {
-        if attempt > 0 {
-            tokio::time::sleep(RETRY_STEP * attempt).await;
+    let client = reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(ANSWER_TIMEOUT)
+        .build()
+        .map_err(|e| CommandError::Network(format!("HTTP client: {e}")))?;
+    let mut errors = Vec::new();
+    for (i, url) in OVERPASS_URLS.iter().enumerate() {
+        if i > 0 {
+            tokio::time::sleep(NEXT_SERVER_PAUSE).await;
         }
         match fetch_once(&client, url, &query).await {
             Ok(body) => return Ok(body),
             // Too heavy for any server: the caller fetches the area in parts.
             Err(e) if is_too_heavy(&e) => return Err(CommandError::Network(format!("Overpass: {e}"))),
-            Err(e) => last_error = e,
+            Err(e) => errors.push(format!("{}: {e}", host(url))),
         }
     }
-    Err(CommandError::Network(format!(
-        "Overpass servers are busy ({last_error}) — wait a moment and try again, or select a smaller area"
-    )))
+    Err(CommandError::Network(format!("Overpass servers are busy [{}]", errors.join("; "))))
+}
+
+/// The host name of a server URL, to tell the user which one failed how.
+fn host(url: &str) -> &str {
+    url.trim_start_matches("https://").split('/').next().unwrap_or(url)
 }
 
 async fn fetch_once(client: &reqwest::Client, url: &str, query: &str) -> Result<String, String> {
@@ -80,6 +92,11 @@ mod tests {
         assert!(!is_overpass_data(r#"{"elements":[],"remark":"runtime error: Query timed out"}"#));
         assert!(!is_overpass_data("{\"elements\": [],\n\"remark\": \"runtime error: out of memory\"}"));
         assert!(is_overpass_data(r#"{"elements":[{"type":"node","tags":{"remark":"old halt"}}]}"#));
+    }
+
+    #[test]
+    fn servers_are_named_by_their_host() {
+        assert_eq!(host(OVERPASS_URLS[2]), "maps.mail.ru");
     }
 
     #[test]

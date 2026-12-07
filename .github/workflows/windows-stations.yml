@@ -100,32 +100,20 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Compare the base and extended queries
+      - name: Ask every server the app uses
         shell: bash
         run: |
           cargo build -q -p turnout-cli --bin overpass_query
-          fetch() {
-            for wait in 0 15 30 60 120; do
-              sleep $wait
-              start=$(date +%s%N)
-              code=$(curl -sS -m 200 --connect-timeout 20 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$1" https://overpass-api.de/api/interpreter -o answer.json -w '%{http_code}' || true)
-              ms=$(( ($(date +%s%N) - start) / 1000000 ))
-              if [ "$code" = "200" ] && head -c 1 answer.json | grep -q '{' && ! grep -q '"remark": *"runtime error' answer.json; then
-                echo "  HTTP 200, $(stat -c %s answer.json) bytes, ${ms} ms"
-                python3 -I .github/scripts/overpass_compare.py answer.json
-                return
-              fi
-              echo "  HTTP $code after ${ms} ms: $(grep -o 'runtime error[^"<]*' answer.json | head -c 160)"
-            done
-          }
-          for spec in "frankfurt-hbf:50.1015,8.6520,50.1110,8.6750" "darmstadt-hbf:49.8600,8.6150,49.8900,8.6650" "frankfurt-10km:50.03616132545734,8.547356312799108,50.12599285386929,8.687476908090897"; do
-            name=${spec%%:*}; bbox=${spec#*:}
-            echo "== $name base"
-            fetch "$(target/debug/overpass_query 170 "$bbox")"
-            sleep 20
-            echo "== $name extended"
-            fetch "$(target/debug/overpass_query extended 170 "$bbox")"
-            sleep 20
+          query=$(target/debug/overpass_query 60 50.1015,8.6520,50.1110,8.6750)
+          for url in $(grep -o '"https://[^"]*/interpreter"' src-tauri/src/overpass.rs | tr -d '"'); do
+            start=$(date +%s%N)
+            code=$(curl -sS -m 120 --connect-timeout 15 -A "turnout-stations-ci/0.7.2" --data-urlencode "data=$query" "$url" -o answer.json -w '%{http_code}' 2>err.txt || true)
+            ms=$(( ($(date +%s%N) - start) / 1000000 ))
+            if [ "$code" = "200" ] && head -c 1 answer.json | grep -q '{'; then
+              echo "OK   $url: $(stat -c %s answer.json) bytes, ${ms} ms, $(grep -o '"timestamp_osm_base": *"[^"]*"' answer.json)"
+            else
+              echo "FAIL $url: HTTP $code after ${ms} ms $(head -c 160 err.txt) $(head -c 160 answer.json 2>/dev/null | tr '\n' ' ')"
+            fi
           done
 
   build:
