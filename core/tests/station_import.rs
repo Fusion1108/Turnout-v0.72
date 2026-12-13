@@ -641,3 +641,43 @@ fn a_branch_root_leaves_no_short_curve() {
         .fold(f64::INFINITY, f64::min);
     assert!(shortest >= GAME_MIN_CURVE, "shortest curve {shortest:.2} m");
 }
+
+/// A straight track with two switches 5 m apart on it, as in a station
+/// throat or a depot, both branches leaving to the south.
+fn switches_5_m_apart_on_the_main() -> String {
+    let mut el: Vec<Value> = (0..=20u32).map(|i| node(1000 + u64::from(i), f64::from(i) * 100.0, 0.0, &json!({}))).collect();
+    el.extend([(5000, 1005.0, 0.0), (5001, 1030.0, -8.0), (5002, 1100.0, -30.0), (5003, 1045.0, -4.0), (5004, 1200.0, -15.0)]
+        .map(|(id, x, y)| node(id, x, y, &json!({}))));
+    let rail = json!({"railway": "rail", "maxspeed": "80"});
+    let main: Vec<u64> = (1000..=1010).chain([5000]).chain(1011..=1020).collect();
+    el.push(way(1, &main, &rail));
+    el.push(way(2, &[1010, 5001, 5002], &rail));
+    el.push(way(3, &[5000, 5003, 5004], &rail));
+    json!({"elements": el}).to_string()
+}
+
+/// Lengths of the pieces the switches cut their parents' curves into.
+fn switch_pieces(clip: &Clip) -> Vec<f64> {
+    let by_id: HashMap<i64, &Track> = clip.tracks.iter().map(|t| (t.node_id, t)).collect();
+    let mut cuts: HashMap<i64, Vec<f64>> = HashMap::new();
+    for t in clip.tracks.iter().filter(|t| t.attached_to_id != 0) {
+        cuts.entry(t.attached_to_id).or_default().push(t.attached_to_t);
+    }
+    cuts.into_iter().flat_map(|(parent, mut ts)| {
+        let p = by_id[&parent];
+        let q = by_id.get(&p.next_node).or_else(|| by_id.get(&p.prev_node)).expect("parent curve");
+        let len = (q.x - p.x).hypot(q.y - p.y);
+        ts.sort_by(f64::total_cmp);
+        let edges: Vec<f64> = std::iter::once(0.0).chain(ts).chain([1.0]).collect();
+        edges.windows(2).map(|w| (w[1] - w[0]) * len).collect::<Vec<_>>()
+    }).collect()
+}
+
+#[test]
+fn crowded_switches_leave_no_short_piece_of_the_main() {
+    let (_, clip) = import(&switches_5_m_apart_on_the_main(), &full());
+    let pieces = switch_pieces(&clip);
+    assert_eq!(clip.tracks.iter().filter(|t| t.attached_to_id != 0).count(), 2);
+    let shortest = pieces.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!(shortest >= GAME_MIN_CURVE, "shortest piece {shortest:.2} m of {pieces:?}");
+}

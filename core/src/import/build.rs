@@ -10,11 +10,17 @@ use crate::geo::{inverse_geodesic, merc_y_to_lat_rad};
 use crate::nrc1::NrclipFile;
 use crate::types::{Building, BuildingKind, Clip, Collection, ModMeta, Signal, StationGroup, Track, TrackKind};
 
-use super::geometry::{lerp, point_segment_dist, segment_param};
+use super::geometry::{dist, lerp, point_segment_dist, segment_param};
 use super::{OsmData, RouteData, RouteNodeInfo, BRANCH_OFFSET, EARTH_RADIUS, MIN_SEGMENT, MODEL_VERSION, TRACK_TYPE_MEDIUM};
 
 /// A branch root is nudged at most this share of the way to its next node.
 const MAX_NUDGE_SHARE: f64 = 0.5;
+/// A switch is moved at most this far (m) from its junction to keep the
+/// curves it cuts long enough.
+const SETTLE_REACH: f64 = 12.0;
+/// ... and at most this far (m) back before its junction, where the branch
+/// has no room to move on.
+const SETTLE_BACK: f64 = 6.0;
 
 pub(super) fn build_track_nodes(
     simplified: &[Vec<(usize, f64, f64)>],
@@ -112,6 +118,8 @@ pub(super) fn attach_branches(
         .enumerate()
         .map(|(i, t)| (t.node_id, i))
         .collect();
+    // Where switches already cut each curve (its end nodes → shares along it).
+    let mut taken: HashMap<(usize, usize), Vec<f64>> = HashMap::new();
 
     for (ri, simp) in simplified.iter().enumerate() {
         if simp.len() < 2 { continue; }
@@ -160,7 +168,12 @@ pub(super) fn attach_branches(
             let scale = merc_y_to_lat_rad(track_nodes[br_idx].y).cos();
             let merc_offset = (BRANCH_OFFSET / scale).min(br_len * MAX_NUDGE_SHARE).min((br_len - MIN_SEGMENT / scale).max(0.0));
             let root = (track_nodes[br_idx].x + (br_dx / br_len) * merc_offset, track_nodes[br_idx].y + (br_dy / br_len) * merc_offset);
-            let Some(att) = attachment(track_nodes, &node_idx, pi, root) else { continue };
+            let Some(near) = attachment(track_nodes, &node_idx, pi, root) else { continue };
+            // Keep every piece the switch cuts the parent's curves into long
+            // enough for the game, moving the root along the parent if need be.
+            let room = Room { min: MIN_SEGMENT / scale, ahead: (br_len - MIN_SEGMENT / scale).min(SETTLE_REACH / scale), back: SETTLE_BACK / scale, next: (track_nodes[ni].x, track_nodes[ni].y) };
+            let att = settle(track_nodes, &node_idx, &taken, pi, near, room).unwrap_or(near);
+            taken.entry((att.from, att.to)).or_default().push(att.t);
             // The root sits on the parent's curve where the branch joins it,
             // as the game saves a switch, heading along or against the curve.
             (track_nodes[br_idx].x, track_nodes[br_idx].y) = att.point;
@@ -178,11 +191,34 @@ pub(super) fn attach_branches(
 /// whose curve holds the joining point (the curve to its next node, or from
 /// its previous one at the end of a chain), how far along that curve the
 /// point lies, and the curve's heading.
+#[derive(Clone, Copy)]
 struct Attachment {
     parent: usize,
+    from: usize,
+    to: usize,
     t: f64,
     point: (f64, f64),
     heading: (f64, f64),
+}
+
+impl Attachment {
+    /// The attachment at share `t` of the curve `from → to` owned by `parent`.
+    fn on(nodes: &[Track], parent: usize, (from, to): (usize, usize), t: f64) -> Self {
+        let (pa, pb) = ((nodes[from].x, nodes[from].y), (nodes[to].x, nodes[to].y));
+        Self { parent, from, to, t, point: lerp(pa, pb, t), heading: (pb.0 - pa.0, pb.1 - pa.1) }
+    }
+}
+
+/// How far a switch must stay from nodes and other switches on its parent's
+/// curves, and how far from its junction it may move toward its branch and
+/// back before the junction (Mercator units).
+#[derive(Clone, Copy)]
+struct Room {
+    min: f64,
+    ahead: f64,
+    back: f64,
+    /// The branch's next node, which the switch must stay `min` away from.
+    next: (f64, f64),
 }
 
 /// The attachment of a branch root at `root` beside parent node `pi`, on
@@ -196,11 +232,80 @@ fn attachment(nodes: &[Track], node_idx: &HashMap<i64, usize>, pi: usize, root: 
     let behind = prev.map(|p| (if next.is_some() { p } else { pi }, p, pi));
     [ahead, behind].into_iter().flatten()
         .min_by(|x, y| point_segment_dist(root, at(x.1), at(x.2)).total_cmp(&point_segment_dist(root, at(y.1), at(y.2))))
-        .map(|(parent, a, b)| {
-            let t = segment_param(root, at(a), at(b));
-            let (pa, pb) = (at(a), at(b));
-            Attachment { parent, t, point: lerp(pa, pb, t), heading: (pb.0 - pa.0, pb.1 - pa.1) }
+        .map(|(parent, a, b)| Attachment::on(nodes, parent, (a, b), segment_param(root, at(a), at(b))))
+}
+
+/// The spot nearest `near` along the parent's chain where the switch leaves
+/// every piece of the curve it cuts — between nodes and switches already
+/// there — at least `room.min` long. The game flags shorter pieces as
+/// incorrect angles; they come where switches crowd, as in station throats
+/// and depots. The switch may move on from its junction node `junction`
+/// toward the branch, or back before the junction.
+fn settle(nodes: &[Track], node_idx: &HashMap<i64, usize>, taken: &HashMap<(usize, usize), Vec<f64>>, junction: usize, near: Attachment, room: Room) -> Option<Attachment> {
+    let ahead = near.from == junction;
+    let index = |id: i64| if id == 0 { None } else { node_idx.get(&id).copied() };
+    let length = |from: usize, to: usize| dist((nodes[from].x, nodes[from].y), (nodes[to].x, nodes[to].y));
+    // Distance from the junction of share `t` along a curve starting `base`
+    // from it, walking with (`with`) or against the chain.
+    let away = |with: bool, base: f64, len: f64, t: f64| base + len * if with { t } else { 1.0 - t };
+    let want = away(ahead, 0.0, length(near.from, near.to), near.t);
+    // The curve on the other side of the junction (owning node, start, end).
+    let back = if ahead {
+        index(nodes[junction].prev_node).map(|prev| (prev, prev, junction))
+    } else {
+        index(nodes[junction].next_node).map(|next| (junction, junction, next))
+    };
+    let sides = [
+        Some(((near.parent, near.from, near.to), ahead, 1.0, room.ahead)),
+        back.map(|curve| (curve, !ahead, -1.0, room.back)),
+    ];
+    sides.into_iter().flatten()
+        .flat_map(|(first, with, sign, reach)| {
+            curves_along(nodes, node_idx, first, with)
+                .scan(0.0, move |base, (owner, from, to)| {
+                    let (start, len) = (*base, length(from, to));
+                    *base += len;
+                    (start < reach).then_some((start, len, owner, from, to))
+                })
+                .flat_map(move |(base, len, owner, from, to)| {
+                    let cuts: Vec<f64> = taken.get(&(from, to)).into_iter().flatten().map(|&t| away(with, base, len, t)).collect();
+                    free_spans(base + room.min, (base + len - room.min).min(reach), &cuts, room.min)
+                        .into_iter()
+                        .map(move |(lo, hi)| {
+                            let s = (sign * want).clamp(lo, hi);
+                            let share = (s - base) / len;
+                            (sign * s, Attachment::on(nodes, owner, (from, to), if with { share } else { 1.0 - share }))
+                        })
+                })
         })
+        .filter(|(_, att)| dist(att.point, room.next) >= room.min)
+        .min_by(|a, b| (a.0 - want).abs().total_cmp(&(b.0 - want).abs()))
+        .map(|(_, att)| att)
+}
+
+/// The curves of a chain from `first` on, walking with the chain's
+/// direction (`with`) or against it: (owning node, start, end).
+fn curves_along<'a>(nodes: &'a [Track], node_idx: &'a HashMap<i64, usize>, first: (usize, usize, usize), with: bool) -> impl Iterator<Item = (usize, usize, usize)> + 'a {
+    let index = move |id: i64| if id == 0 { None } else { node_idx.get(&id).copied() };
+    std::iter::successors(Some(first), move |&(_, from, to)| if with {
+        index(nodes[to].next_node).map(|next| (to, to, next))
+    } else {
+        index(nodes[from].prev_node).map(|prev| (prev, prev, from))
+    })
+}
+
+/// Parts of `lo..=hi` at least `gap` from every cut.
+fn free_spans(lo: f64, hi: f64, cuts: &[f64], gap: f64) -> Vec<(f64, f64)> {
+    let mut cuts = cuts.to_vec();
+    cuts.sort_by(f64::total_cmp);
+    let mut spans = Vec::new();
+    let mut start = lo;
+    for c in cuts {
+        if c - gap > start { spans.push((start, (c - gap).min(hi))); }
+        start = start.max(c + gap);
+    }
+    spans.push((start, hi));
+    spans.into_iter().filter(|(a, b)| a <= b).collect()
 }
 
 /// Everything besides the tracks that goes into the blueprint's clip.
