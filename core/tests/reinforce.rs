@@ -196,6 +196,29 @@ fn a_single_track_stub_end_gets_no_new_tracks() {
     assert!(end.rows[0].rule.starts_with("(1)") && end.rows[0].plan.starts_with("증설 안 함"), "{end:#?}");
 }
 
+/// `double_line` with a bay at "통과역": a stub track leaving the north
+/// main track at x = 4000 and ending at 4700, 10 m out, with its own platform.
+fn double_line_with_bay() -> String {
+    let mut doc: Value = serde_json::from_str(&double_line()).expect("fixture json");
+    let el = doc["elements"].as_array_mut().expect("elements");
+    let bay = line_nodes(el, 7041, 4100.0, 4700.0, 10.0);
+    el.push(way(5, &[&[2040], &bay[..]].concat(), &rail()));
+    platform(el, 53, 4300.0, 4700.0, 12.0, 14.0);
+    let area = el.iter_mut().find(|e| e["id"] == 61 && e["type"] == "relation").expect("stop area of 통과역");
+    area["members"].as_array_mut().expect("members").push(json!({"type": "way", "ref": 53, "role": "platform"}));
+    doc.to_string()
+}
+
+#[test]
+fn a_bay_taking_only_lines_the_through_platforms_take_needs_no_more_tracks() {
+    let report = analysis(&double_line_with_bay());
+    let mixed = station(&report, "통과역");
+    assert_eq!(mixed.shape, "혼합형", "{mixed:#?}");
+    let stub = mixed.rows.iter().find(|r| r.rule.starts_with("(5)")).unwrap_or_else(|| panic!("a stub-end row: {mixed:#?}"));
+    assert_eq!(stub.status, "두단식 기준 충족 (통과 승강장과 같은 방면)", "{mixed:#?}");
+    assert_eq!(stub.terminus, Some((0, 0, 1)), "{mixed:#?}");
+}
+
 #[test]
 fn a_platform_on_the_only_track_has_no_waiting_room() {
     let report = analysis(&double_line());

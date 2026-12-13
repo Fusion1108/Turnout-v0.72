@@ -22,6 +22,10 @@ const SECTION_BORDER: &str = "복선·단선 경계";
 const BORDER_RULE: &str = "(4) 단선 구간의 역 — 복선 끝이 교행선 역할";
 const BORDER_MEETING: &str = "맞은편 열차: 복선의 다른 선로로 들어옴";
 const NO_STOP_THIS_WAY: &str = "이 방향 정차 승강장 없음";
+/// The stub-end tracks only take lines the through platforms take too.
+const STUB_SERVED: &str = "두단식 기준 충족 (통과 승강장과 같은 방면)";
+/// A line from the stub-end tracks leaves the area before its next station.
+const STUB_LINES_CUT: &str = "경계 걸림 (두단식 방면 수를 셀 수 없음)";
 /// Why a station's section could not be told from its sides.
 const SECTION_UNKNOWN_REASON: &str = "구조 불확실 (역 밖 선로의 운행 방향을 알 수 없음)";
 const SHAPE_THROUGH: &str = "통과식";
@@ -129,6 +133,15 @@ struct Approach {
     inward: bool,
 }
 
+/// The lines past one side of some platforms.
+#[derive(Default)]
+struct Reach {
+    /// The stations first reached, one per line.
+    stations: Vec<usize>,
+    /// The tracks (routes) that run off the area before reaching a station.
+    exits: Vec<usize>,
+}
+
 struct Look<'a> {
     inputs: &'a Inputs<'a>,
     g: &'a Graph<'a>,
@@ -206,7 +219,7 @@ impl<'a> Look<'a> {
                 rows.push(if cut[k] {
                     self.unknown_row("경계 걸림 (방면 수를 셀 수 없음)")
                 } else {
-                    self.stub_row(&parts, stub_side, &sides[k])
+                    self.stub_row(&parts, &through, stub_side, &sides[k])
                 });
             }
             (rows, wants)
@@ -466,13 +479,24 @@ impl<'a> Look<'a> {
         }
     }
 
-    fn stub_row(&self, stubs: &[&Stretch], open: i8, approaches: &[Approach]) -> DirectionRow {
-        let lines = line_count(self.inputs.net, approaches);
+    /// The stub-end part, open to side `open`: only the lines that reach its
+    /// tracks and none of the `through` platforms count.
+    fn stub_row(&self, stubs: &[&Stretch], through: &[&Stretch], open: i8, approaches: &[Approach]) -> DirectionRow {
+        let (reach, served) = (self.reach(stubs, open), self.reach(through, open));
+        let own = |of: &[usize], by: &[usize]| of.iter().filter(|j| !by.contains(j)).count();
+        let own_exits = own(&reach.exits, &served.exits);
+        let lines = own(&reach.stations, &served.stations).max(usize::from(through.is_empty()));
         let per = self.inputs.extras.settings.tracks_per_direction as usize;
         let (needed, current) = (lines * per, stubs.len());
         let base = DirectionRow { toward: self.toward(open), terminus: Some((lines, needed, current)), rule: "(5) 두단식 역".into(), ..DirectionRow::default() };
         if side_section(approaches) == SECTION_SINGLE {
             return self.kept(DirectionRow { status: "두단식 (단선 종착역)".into(), rule: "(1) 단선 종착역은 선로를 늘리지 않음".into(), plan: "증설 안 함 (단선 보호 신호 조정만 허용)".into(), ..base });
+        }
+        if own_exits > 0 {
+            return self.unknown_row(STUB_LINES_CUT);
+        }
+        if lines == 0 {
+            return self.kept(DirectionRow { status: STUB_SERVED.into(), ..base });
         }
         if current >= needed {
             return self.kept(DirectionRow { status: "두단식 기준 충족".into(), ..base });
@@ -578,10 +602,7 @@ impl<'a> Look<'a> {
     /// into, nearest first, on tracks worked either way, and how far the
     /// nearest is.
     fn next_along(&self, s: i8) -> (String, f64) {
-        let starts: Vec<Pos> = self.platforms.iter().map(|p| platform_end(p, self.route_dir(p, s), true)).collect();
-        let mut found: Vec<(f64, usize)> = [1, -1].into_iter()
-            .flat_map(|forward| self.first_stations(&self.g.search(&starts, forward, TOWARD_REACH, None).legs))
-            .collect();
+        let mut found = self.first_stations_from(&self.platforms, s).0;
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
         let gap = found.first().map_or(f64::INFINITY, |f| f.0);
         let mut names: Vec<&str> = Vec::new();
@@ -593,9 +614,35 @@ impl<'a> Look<'a> {
         (text, gap)
     }
 
+    /// The stations first reached past side `s` of `platforms`, each way
+    /// trains may run, and the tracks that leave the area before any.
+    fn first_stations_from(&self, platforms: &[&Stretch], s: i8) -> (Vec<(f64, usize)>, Vec<usize>) {
+        let starts: Vec<Pos> = platforms.iter().map(|p| platform_end(p, self.route_dir(p, s), true)).collect();
+        [1, -1].into_iter()
+            .map(|forward| self.first_stations(&self.g.search(&starts, forward, TOWARD_REACH, None).legs))
+            .fold((Vec::new(), Vec::new()), |(mut all, mut out), (found, left)| {
+                all.extend(found);
+                out.extend(left);
+                (all, out)
+            })
+    }
+
+    /// The lines past side `s` of `platforms`, told apart by the station each
+    /// reaches first.
+    fn reach(&self, platforms: &[&Stretch], s: i8) -> Reach {
+        if platforms.is_empty() { return Reach::default(); }
+        let (found, mut exits) = self.first_stations_from(platforms, s);
+        let mut stations: Vec<usize> = found.into_iter().map(|f| f.1).collect();
+        for v in [&mut stations, &mut exits] {
+            v.sort_unstable();
+            v.dedup();
+        }
+        Reach { stations, exits }
+    }
+
     /// Other stations a search reaches with no other station before them on
-    /// the way, and how far.
-    fn first_stations(&self, legs: &[Leg]) -> Vec<(f64, usize)> {
+    /// the way and how far, and the tracks that run off the area first.
+    fn first_stations(&self, legs: &[Leg]) -> (Vec<(f64, usize)>, Vec<usize>) {
         let entered: Vec<Option<(f64, usize)>> = legs.iter().map(|l| self.station_entered(l)).collect();
         let clear_before = |mut parent: Option<usize>| {
             while let Some(i) = parent {
@@ -604,7 +651,12 @@ impl<'a> Look<'a> {
             }
             true
         };
-        legs.iter().zip(&entered).filter_map(|(l, e)| e.filter(|_| clear_before(l.parent))).collect()
+        let stations = legs.iter().zip(&entered).filter_map(|(l, e)| e.filter(|_| clear_before(l.parent))).collect();
+        let exits = legs.iter().zip(&entered)
+            .filter(|(l, e)| e.is_none() && clear_before(l.parent) && !self.inside(point(self.inputs.net, Pos { route: l.route, d: l.to, dir: 1 })))
+            .map(|(l, _)| l.route)
+            .collect();
+        (stations, exits)
     }
 
     /// The nearest other station whose platform a leg runs onto, and how far.
