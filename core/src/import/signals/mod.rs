@@ -119,8 +119,8 @@ struct Sample {
     near: Option<Neighbour>,
 }
 
-/// Passing points of a two-way route, or where one of them is unclear.
-type Zones = Result<Vec<single_track::Zone>, f64>;
+/// Passing points of a two-way route, and its unclear zones.
+type Zones = Vec<single_track::Zone>;
 
 /// What the planner knows about every route before placing signals.
 pub(super) struct Lines<'a> {
@@ -170,8 +170,8 @@ pub(super) struct SignalPlan {
     pub signals: Vec<Signal>,
     /// Two-way routes signalled only at their passing points.
     pub protected_routes: usize,
-    /// Two-way routes left with signals both ways all along, `(lat, lon)` of
-    /// the place that could not be told to be a passing point or not.
+    /// Stretches of two-way routes left with signals both ways, `(lat, lon)`
+    /// of each, that could not be told to be a passing point or not.
     pub unresolved: Vec<(f64, f64)>,
 }
 
@@ -501,13 +501,9 @@ pub(super) fn place_signals(
         if !signalled(route) { continue; }
         let placements = route_placements(lines, ri, zones[ri].as_ref(), &loops, stretches, f, s);
         if let Some(found) = &zones[ri] {
-            match found {
-                Ok(_) => plan.protected_routes += 1,
-                Err(d) => {
-                    let (x, y) = route.geom.point_at(*d);
-                    plan.unresolved.push(mercator_to_latlon(x, y));
-                }
-            }
+            let unclear: Vec<(f64, f64)> = found.iter().filter(|z| z.unclear).map(|z| route.geom.point_at((z.start + z.end) / 2.0)).collect();
+            plan.protected_routes += usize::from(unclear.is_empty());
+            plan.unresolved.extend(unclear.into_iter().map(|(x, y)| mercator_to_latlon(x, y)));
         }
         for p in placements {
             let id = SIGNAL_ID_BASE + plan.signals.len() as i64 + 1;
@@ -550,7 +546,7 @@ fn route_placements(
     };
     let whole: Vec<Span> = lines.dirs[ri].iter().map(|&dir| Span { from: 0.0, to: len, dir }).collect();
     match (zones, lines.dirs[ri].as_slice()) {
-        (Some(Ok(zones)), _) => {
+        (Some(zones), _) => {
             let spans: Vec<Span> = zones.iter().flat_map(single_track::Zone::spans).collect();
             filled(single_track::protect(base, zones), &spans, spacing, &platforms)
         }

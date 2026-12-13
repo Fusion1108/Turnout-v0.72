@@ -9,7 +9,10 @@
 //! (keep right, or left), with one-way signals so opposing trains never wait
 //! for the same track. A stop with a single platform track is no passing
 //! point and gets no signals. A stub-end station whose tracks join the line
-//! at one end is a passing point worked both ways.
+//! at one end is a passing point worked both ways, and so is a middle track
+//! with loops on both sides, whose loops are each worked one way. A parallel
+//! stretch that cannot be told to be a passing point or not keeps its
+//! signals both ways, and only there.
 //!
 //! A route of a double line can also run alone where its parallel track ends
 //! by joining it. Its double stretches keep their one direction, and its
@@ -33,13 +36,18 @@ const MIN_SINGLE_TRACK: f64 = 200.0;
 
 /// A passing point on a two-way route: `start..end` between its outermost
 /// switches (or the route's dead end), the one direction the route's own
-/// track there is worked in (`None` at a stub-end station), and the routes of
-/// its other tracks.
+/// track there is worked in (`None` at a stub-end station or on a middle
+/// track), whether its other tracks join the route at both ends, as loops
+/// worked one way, and the routes of those tracks. An unclear zone is a
+/// parallel stretch that cannot be told to be a passing point or not, left
+/// with its signals both ways.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Zone {
     pub start: f64,
     pub end: f64,
     pub dir: Option<i8>,
+    pub through: bool,
+    pub unclear: bool,
     pub others: Vec<usize>,
 }
 
@@ -97,12 +105,11 @@ enum Edge {
     Uncertain,
 }
 
-/// Passing points of two-way route `ri`, or the distance along it of the
-/// first parallel stretch that cannot be told to be one or not.
-pub(super) fn passing_points(lines: &Lines, ri: usize) -> Result<Vec<Zone>, f64> {
+/// Passing points of two-way route `ri`, with its unclear zones.
+pub(super) fn passing_points(lines: &Lines, ri: usize) -> Vec<Zone> {
     let samples = &lines.samples[ri];
     runs(samples).into_iter()
-        .filter_map(|run| zone(lines, ri, &samples[run]).transpose())
+        .filter_map(|run| zone(lines, ri, &samples[run]))
         .collect()
 }
 
@@ -132,7 +139,7 @@ fn alone(lines: &Lines, ri: usize, below: Option<&[Sample]>, above: Option<&[Sam
 /// where its parallel track ends by joining the route.
 fn merge(lines: &Lines, ri: usize, run: &[Sample], out: i8) -> Option<Merge> {
     let at = if out > 0 { run[run.len() - 1] } else { run[0] };
-    let sw = joining(lines, ri, &neighbours(run), at, out)?;
+    let sw = joining(lines, ri, &neighbours(run), at, out, PARALLEL_SAMPLE_STEP)?;
     let other = sw.other?;
     let len = lines.net.routes[other].geom.len();
     let ends_there = lines.switches(other).iter().any(|s| s.other == Some(ri) && (s.d <= CUT_SNAP || s.d >= len - CUT_SNAP));
@@ -161,12 +168,12 @@ pub(super) fn double_spans(len: f64, dir: i8, alone: &[Alone]) -> Vec<Span> {
         .collect()
 }
 
-/// `(loop, line)` pairs: the other tracks of each one-way passing point and
-/// the two-way route they run beside.
-pub(super) fn loops(zones: &[Option<Result<Vec<Zone>, f64>>]) -> HashSet<(usize, usize)> {
+/// `(loop, line)` pairs: the other tracks of each passing point they join at
+/// both ends and the two-way route they run beside.
+pub(super) fn loops(zones: &[Option<Vec<Zone>>]) -> HashSet<(usize, usize)> {
     zones.iter().enumerate()
-        .filter_map(|(ri, z)| Some((ri, z.as_ref()?.as_ref().ok()?)))
-        .flat_map(|(ri, zs)| zs.iter().filter(|z| z.dir.is_some()).flat_map(move |z| z.others.iter().map(move |&o| (o, ri))))
+        .filter_map(|(ri, z)| Some((ri, z.as_ref()?)))
+        .flat_map(|(ri, zs)| zs.iter().filter(|z| z.through).flat_map(move |z| z.others.iter().map(move |&o| (o, ri))))
         .collect()
 }
 
@@ -204,42 +211,44 @@ fn runs(samples: &[Sample]) -> Vec<Range<usize>> {
     out
 }
 
-/// The passing point a run of samples belongs to, `Ok(None)` when it is none.
-fn zone(lines: &Lines, ri: usize, run: &[Sample]) -> Result<Option<Zone>, f64> {
+/// The passing point or unclear zone a run of samples belongs to, `None`
+/// when it is neither.
+fn zone(lines: &Lines, ri: usize, run: &[Sample]) -> Option<Zone> {
     let near: Vec<Neighbour> = run.iter().filter_map(|s| s.near).collect();
-    let (first, last) = (run[0], run[run.len() - 1]);
-    let middle = (first.d + last.d) / 2.0;
     let side = near[0].side;
-    // Tracks on both sides (a middle track) are left as they were.
-    if near.iter().any(|n| n.side != side) {
-        return Err(middle);
-    }
+    let middle_track = near.iter().any(|n| n.side != side);
     let others = neighbours(run);
-    match (edge(lines, ri, &others, first, -1), edge(lines, ri, &others, last, 1)) {
-        (Edge::Uncertain, _) | (_, Edge::Uncertain) => Err(middle),
+    let passing = |start, end, dir, through| Some(Zone { start, end, dir, through, unclear: false, others: others.clone() });
+    match (edge(lines, ri, &others, run, -1), edge(lines, ri, &others, run, 1)) {
+        (Edge::Uncertain, _) | (_, Edge::Uncertain) => Some(unclear(lines, ri, run, &others)),
+        (Edge::Switch(start), Edge::Switch(end)) if middle_track => passing(start, end, None, true),
         (Edge::Switch(start), Edge::Switch(end)) => {
             let dir = keep_right(side, lines.left_hand);
-            if opposite(lines, ri, dir, run) {
-                Ok(Some(Zone { start, end, dir: Some(dir), others }))
-            } else {
-                Err(middle)
-            }
+            if opposite(lines, ri, dir, run) { passing(start, end, Some(dir), true) } else { Some(unclear(lines, ri, run, &others)) }
         }
-        (Edge::Switch(start), Edge::DeadEnd(end)) | (Edge::DeadEnd(start), Edge::Switch(end)) => {
-            Ok(Some(Zone { start, end, dir: None, others }))
-        }
-        _ => Ok(None),
+        (Edge::Switch(start), Edge::DeadEnd(end)) | (Edge::DeadEnd(start), Edge::Switch(end)) => passing(start, end, None, false),
+        _ => None,
     }
 }
 
-/// How the parallel stretch ends past sample `at`, looking in direction `out`
-/// (+1/-1 along the route), where its neighbours are the routes `others`.
-fn edge(lines: &Lines, ri: usize, others: &[usize], at: Sample, out: i8) -> Edge {
+/// The unclear zone of a run of samples, reaching to the switches past it.
+fn unclear(lines: &Lines, ri: usize, run: &[Sample], others: &[usize]) -> Zone {
+    let len = lines.net.routes[ri].geom.len();
+    let start = (run[0].d - THROAT_REACH).max(0.0);
+    let end = (run[run.len() - 1].d + THROAT_REACH).min(len);
+    Zone { start, end, dir: None, through: false, unclear: true, others: others.to_vec() }
+}
+
+/// How the parallel stretch of `run` ends looking in direction `out` (+1/-1
+/// along the route), where its neighbours are the routes `others`.
+fn edge(lines: &Lines, ri: usize, others: &[usize], run: &[Sample], out: i8) -> Edge {
+    let at = if out > 0 { run[run.len() - 1] } else { run[0] };
     let reach = |d: f64| reaches((d - at.d) * f64::from(out));
-    if let Some(sw) = joining(lines, ri, others, at, out) {
+    let half = (run[run.len() - 1].d - run[0].d) / 2.0;
+    if let Some(sw) = joining(lines, ri, others, at, out, half) {
         return Edge::Switch(sw.d);
     }
-    if lines.switches(ri).iter().any(|s| reach(s.d)) {
+    if lines.switches(ri).iter().any(|s| reach(s.d) && leads_on(lines, ri, s)) {
         return Edge::Uncertain;
     }
     let route_end = if out > 0 { lines.net.routes[ri].geom.len() } else { 0.0 };
@@ -247,8 +256,14 @@ fn edge(lines: &Lines, ri: usize, others: &[usize], at: Sample, out: i8) -> Edge
         return Edge::DeadEnd(route_end);
     }
     let Some(n) = at.near else { return Edge::Open };
-    let neighbour_joins = lines.switches(n.route).iter().any(|s| (s.d - n.along).abs() <= THROAT_REACH);
+    let neighbour_joins = lines.switches(n.route).iter().any(|s| (s.d - n.along).abs() <= THROAT_REACH && leads_on(lines, n.route, s));
     if neighbour_joins { Edge::Uncertain } else { Edge::Open }
+}
+
+/// Whether switch `sw` on route `ri` leads anywhere but a dead-end spur that
+/// joins only `ri`, which no train can pass another on.
+fn leads_on(lines: &Lines, ri: usize, sw: &Switch) -> bool {
+    sw.other.is_none_or(|o| lines.switches(o).iter().any(|t| t.other != Some(ri)))
 }
 
 /// The routes beside a run of samples.
@@ -260,11 +275,15 @@ fn neighbours(run: &[Sample]) -> Vec<usize> {
 }
 
 /// The outermost switch within reach past sample `at`, looking `out` (+1/-1
-/// along route `ri`), that joins one of the routes `others`.
-fn joining<'a>(lines: &'a Lines, ri: usize, others: &[usize], at: Sample, out: i8) -> Option<&'a Switch> {
+/// along route `ri`), or up to `inside` (m) back from it, that joins one of
+/// the routes `others` or a track joining them. A siding beside the loop can
+/// run on past the switch, and a wide station's loop can leave the line on a
+/// track of its own that only further in runs beside it.
+fn joining<'a>(lines: &'a Lines, ri: usize, others: &[usize], at: Sample, out: i8, inside: f64) -> Option<&'a Switch> {
     let ahead = |d: f64| (d - at.d) * f64::from(out);
+    let joins = |o: usize| others.contains(&o) || lines.switches(o).iter().any(|t| t.other.is_some_and(|x| others.contains(&x)));
     lines.switches(ri).iter()
-        .filter(|s| reaches(ahead(s.d)) && s.other.is_some_and(|o| others.contains(&o)))
+        .filter(|s| (-inside..=THROAT_REACH).contains(&ahead(s.d)) && s.other.is_some_and(joins))
         .max_by(|a, b| ahead(a.d).total_cmp(&ahead(b.d)))
 }
 
@@ -303,7 +322,7 @@ mod tests {
 
     #[test]
     fn zones_keep_their_own_direction_and_stop_the_other() {
-        let zone = Zone { start: 100.0, end: 700.0, dir: Some(1), others: vec![1] };
+        let zone = Zone { start: 100.0, end: 700.0, dir: Some(1), through: true, unclear: false, others: vec![1] };
         let base = vec![
             Placement::path(97.5, 1, 1),   // home before the entry switch, on the single track
             Placement::path(400.0, 1, 0),  // starting signal at the platform end
@@ -319,18 +338,21 @@ mod tests {
 
     #[test]
     fn stub_end_zones_are_worked_both_ways() {
-        let zone = Zone { start: 0.0, end: 400.0, dir: None, others: vec![1] };
+        let zone = Zone { start: 0.0, end: 400.0, dir: None, through: false, unclear: false, others: vec![1] };
         assert!(zone.one_way().is_empty());
         assert_eq!(zone.spans().len(), 2);
     }
 
     #[test]
-    fn loops_are_the_other_tracks_of_one_way_zones() {
-        let one_way = Zone { start: 0.0, end: 1.0, dir: Some(1), others: vec![4, 5] };
-        let stub = Zone { start: 0.0, end: 1.0, dir: None, others: vec![6] };
-        let zones = vec![Some(Ok(vec![one_way])), None, Some(Ok(vec![stub])), Some(Err(0.0))];
+    fn loops_are_the_other_tracks_of_through_zones() {
+        let zone = |dir, through, unclear, others| Zone { start: 0.0, end: 1.0, dir, through, unclear, others };
+        let one_way = zone(Some(1), true, false, vec![4, 5]);
+        let stub = zone(None, false, false, vec![6]);
+        let unsure = zone(None, false, true, vec![9]);
+        let middle = zone(None, true, false, vec![7, 8]);
+        let zones = vec![Some(vec![one_way]), None, Some(vec![stub]), Some(vec![unsure]), Some(vec![middle])];
         let mut found: Vec<(usize, usize)> = loops(&zones).into_iter().collect();
         found.sort_unstable();
-        assert_eq!(found, vec![(4, 0), (5, 0)]);
+        assert_eq!(found, vec![(4, 0), (5, 0), (7, 4), (8, 4)]);
     }
 }

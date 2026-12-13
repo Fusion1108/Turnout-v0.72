@@ -416,6 +416,69 @@ fn single_track_is_signalled_only_at_passing_points() {
     }
 }
 
+/// `json` with `extra` elements added.
+fn with_elements(json: &str, extra: Vec<Value>) -> String {
+    let mut doc: Value = serde_json::from_str(json).expect("fixture json");
+    doc["elements"].as_array_mut().expect("elements").extend(extra);
+    doc.to_string()
+}
+
+/// A track at `north` (m) from `x0` to `x1` with a node every 100 m, ids
+/// from `first`, as way `id`.
+fn straight(id: u64, first: u64, x0: f64, x1: f64, north: f64) -> Vec<Value> {
+    let rail = json!({"railway": "rail", "maxspeed": "120"});
+    let count = ((x1 - x0) / 100.0) as u64;
+    let ids: Vec<u64> = (0..=count).map(|i| first + i).collect();
+    let mut el: Vec<Value> = ids.iter().map(|&i| node(i, x0 + (i - first) as f64 * 100.0, north, &json!({}))).collect();
+    el.push(way(id, &ids, &rail));
+    el
+}
+
+/// `single_track_line` with a second loop south of the line, from x = 2600
+/// to 3500, so its station is a middle track with a loop on each side.
+fn single_track_line_with_middle_track() -> String {
+    let mut el = straight(3, 9001, 2700.0, 3400.0, -5.0);
+    let rail = json!({"railway": "rail", "maxspeed": "120"});
+    el.push(way(4, &[5026, 9001], &rail));
+    el.push(way(5, &[9008, 5035], &rail));
+    with_elements(&single_track_line(), el)
+}
+
+#[test]
+fn a_middle_track_with_loops_on_both_sides_is_a_passing_point() {
+    let (out, clip) = import(&single_track_line_with_middle_track(), &full());
+    assert_eq!(out.report.unresolved_single_track, Vec::<(f64, f64)>::new());
+    assert_eq!(out.report.protected_single_track, 1);
+    let paths: Vec<Placed> = placed_signals(&clip).into_iter().filter(|s| s.kind == PATH_KIND && s.main).collect();
+    assert!(!paths.is_empty() && paths.iter().all(|s| (2600.0..3500.0).contains(&s.x)), "{paths:?}");
+}
+
+/// `single_track_line` with a track of another line 5 m north of it from
+/// x = 1200 to 1800, joining nothing of it but branching off north at
+/// x = 1700 to a junction of its own: no passing point, nor clearly not one.
+fn single_track_line_beside_another_line() -> String {
+    let mut el = straight(3, 9001, 1200.0, 1800.0, 5.0);
+    el.extend(straight(4, 9101, 1700.0, 1700.0, 100.0));
+    el.extend(straight(5, 9201, 1800.0, 2000.0, 300.0));
+    el.extend(straight(6, 9301, 1500.0, 1500.0, 400.0));
+    let rail = json!({"railway": "rail", "maxspeed": "120"});
+    el.push(way(7, &[9006, 9101, 9201], &rail));
+    el.push(way(8, &[9101, 9301], &rail));
+    with_elements(&single_track_line(), el)
+}
+
+#[test]
+fn an_unclear_stretch_keeps_signals_both_ways_only_there() {
+    let (out, clip) = import(&single_track_line_beside_another_line(), &full());
+    assert_eq!(out.report.unresolved_single_track.len(), 1, "{:?}", out.report.unresolved_single_track);
+    let paths: Vec<Placed> = placed_signals(&clip).into_iter().filter(|s| s.kind == PATH_KIND && s.main).collect();
+    // Signals stay inside the passing loop and the unclear stretch, and
+    // nowhere else on the single track.
+    let kept = |x: f64| (2700.0..3400.0).contains(&x) || (1000.0..2000.0).contains(&x);
+    assert!(paths.iter().all(|s| kept(s.x)), "{paths:?}");
+    assert!(paths.iter().any(|s| (2700.0..3400.0).contains(&s.x)), "{paths:?}");
+}
+
 /// A 2 km line with a 200 m platform polygon from x = 900 beside it, tagged
 /// with `extra`.
 fn line_with_platform(extra: &[(&str, &str)]) -> Vec<Value> {
