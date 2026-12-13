@@ -85,8 +85,9 @@ impl<'a> Planner<'a> {
         self.net.insert_cuts(simplified, &cuts);
     }
 
-    /// Fill in kinds, speeds, stations and signals on the generated tracks.
-    pub fn finish(self, tracks: &mut [Track]) -> Result<(ClipParts, ImportReport)> {
+    /// Fill in kinds, speeds, stations and signals on the generated tracks,
+    /// and with `build` plan what the reinforcement is to build.
+    pub fn finish(self, tracks: &mut [Track], build: bool) -> Result<(ClipParts, ImportReport, reinforce::Plans)> {
         let offsets: Vec<usize> = self.net.routes.iter()
             .scan(0, |acc, r| { let o = *acc; *acc += r.knot_d.len(); Some(o) })
             .collect();
@@ -120,6 +121,7 @@ impl<'a> Planner<'a> {
             report.unresolved_single_track = plan.unresolved;
             report.signal_kind = SIGNAL_LABEL.to_string();
         }
+        let mut plans = reinforce::Plans::default();
         if let (Some(_), true, Some(lines)) = (self.extras.reinforce, self.extras.create_stations, &lines) {
             let inputs = reinforce::Inputs {
                 net: &self.net,
@@ -131,10 +133,13 @@ impl<'a> Planner<'a> {
                 extras: self.extras,
                 unresolved: &report.unresolved_single_track,
                 digest: &self.digest,
+                build,
             };
-            report.reinforcement = Some(reinforce::analyse(&inputs));
+            let (analysis, planned) = reinforce::analyse(&inputs);
+            report.reinforcement = Some(analysis);
+            plans = planned;
         }
-        Ok((parts, report))
+        Ok((parts, report, plans))
     }
 
     /// Track kinds and speed caps per node, and the kinds/mods the clip needs.

@@ -148,7 +148,8 @@ pub struct ImportExtras {
     /// continues where they end.
     pub join_blueprints: bool,
     /// Analyse every rail station for overtaking, passing and turning back
-    /// (needs `create_stations`; nothing is built yet).
+    /// (needs `create_stations`), and build what is missing unless only the
+    /// analysis is asked for.
     pub reinforce: Option<ReinforceOptions>,
     /// The selected area `(south, west, north, east)`: track ends near its
     /// edge are where the data stops, not buffer stops.
@@ -160,12 +161,28 @@ pub struct ImportExtras {
 }
 
 /// The import screen's options under station reinforcement.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReinforceOptions {
+    /// Only analyse: build nothing (the default, so results are looked at first).
+    pub analysis_only: bool,
     /// Plan continuous four-track between stations closer than
     /// `joint_distance_m`, not only where their new loops would overlap.
     pub join_close_stations: bool,
+}
+
+impl Default for ReinforceOptions {
+    fn default() -> Self {
+        Self { analysis_only: true, join_close_stations: false }
+    }
+}
+
+impl ReinforceOptions {
+    /// Whether missing facilities are to be built.
+    #[must_use]
+    pub fn builds(self) -> bool {
+        !self.analysis_only
+    }
 }
 
 /// What an import produced, shown to the user afterwards.

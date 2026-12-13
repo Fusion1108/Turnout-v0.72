@@ -1,16 +1,21 @@
-//! Station reinforcement, analysis only: for every rail station of an
-//! import, whether a faster train can overtake a stopping one in each
-//! direction (double track), whether trains can pass each other (single
-//! track), whether a stub-end station has enough platform tracks, and what
-//! would have to be built. Judged on the tracks about to be written, from how
-//! they connect, not from station importance. Nothing is changed.
+//! Station reinforcement: for every rail station of an import, whether a
+//! faster train can overtake a stopping one in each direction (double
+//! track), whether trains can pass each other (single track), whether a
+//! stub-end station has enough platform tracks, and what would have to be
+//! built. Judged on the tracks about to be written, from how they connect,
+//! not from station importance. Analysis only unless building is chosen;
+//! then, for now, single-track stations without a passing loop get one.
 
+mod construction;
 mod graph;
 mod passing;
 mod report;
+mod rounds;
 mod station;
+mod synthesis;
 
 pub use report::{Bottleneck, DirectionRow, ReinforcementReport, StationAnalysis};
+pub(super) use rounds::{build, Plans};
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -20,6 +25,7 @@ use crate::types::StationGroup;
 
 use super::catalog::Category;
 use super::features::Features;
+use super::geometry::dist;
 use super::network::Network;
 use super::platforms::Stretch;
 use super::settings::ImportExtras;
@@ -34,6 +40,13 @@ const MIN_BOTTLENECK_LINE: f64 = 1000.0;
 const TEMPLATE_NAME: &str = "Lagcom's Standard Stations (Right Hand), 파일 버전 71";
 const STATUS_PASSING: &str = "교행 가능";
 const STATUS_NO_OVERTAKING: &str = "추월 불가";
+/// Single track station that has no loop to pass on.
+const STATUS_NO_LOOP: &str = "교행 불가 (교행선 없음)";
+/// Name of a station OSM gives no name.
+const UNNAMED: &str = "이름 없는 역";
+/// Track ends closer than this (m) to the selected area's edge are where the data stops.
+const BOUNDARY_MARGIN: f64 = 50.0;
+const METERS_PER_DEGREE: f64 = 111_320.0;
 
 /// Everything the analysis reads.
 pub(super) struct Inputs<'a> {
@@ -47,9 +60,12 @@ pub(super) struct Inputs<'a> {
     pub unresolved: &'a [(f64, f64)],
     /// Size and fingerprint of the OSM data.
     pub digest: &'a str,
+    /// Plan what is to be built.
+    pub build: bool,
 }
 
-pub(super) fn analyse(inputs: &Inputs) -> ReinforcementReport {
+/// The analysis, and in building mode what is to be built.
+pub(super) fn analyse(inputs: &Inputs) -> (ReinforcementReport, Plans) {
     let graph = Graph::new(inputs.net, &inputs.lines.dirs);
     let tagged = inputs.lines.tagged_dirs(inputs.features);
     let two_way = graph.with_dirs(&tagged);
@@ -57,21 +73,32 @@ pub(super) fn analyse(inputs: &Inputs) -> ReinforcementReport {
         .filter(|(_, m)| m.iter().any(|&i| inputs.stretches[i].category == Category::Rail))
         .map(|(g, m)| Station::new(g, m.clone()))
         .collect();
-    let analysed: Vec<StationAnalysis> = (0..stations.len())
+    let (analysed, wanted): (Vec<StationAnalysis>, Vec<_>) = (0..stations.len())
         .map(|i| station::analyse(inputs, [&graph, &two_way], &stations, i))
-        .collect();
+        .unzip();
+    let mut plans = Plans::default();
+    if inputs.build {
+        for (station, through) in stations.iter().zip(&wanted) {
+            let Some(through) = through else { continue };
+            plans.add(construction::plan_loop(inputs, &station.name, station.centre, through)
+                .map_err(|reason| rounds::Refusal { station: station.name.clone(), at: lat_lon(station.centre), reason }));
+        }
+    }
     let unmet = analysed.iter().flat_map(|s| s.rows.iter()
         .filter(|r| r.status.starts_with(STATUS_NO_OVERTAKING))
         .map(move |r| format!("{} → {}", s.name, r.toward)))
         .collect();
     let uncertain = analysed.iter().filter(|s| s.section == station::SECTION_UNCERTAIN || s.shape == station::SHAPE_UNKNOWN).count();
-    ReinforcementReport {
+    let report = ReinforcementReport {
         basis: basis(inputs),
         bottlenecks: bottlenecks(inputs, &stations, &analysed),
         stations: analysed,
         unmet,
         uncertain,
-    }
+        analysis_only: !inputs.build,
+        built: Vec::new(),
+    };
+    (report, plans)
 }
 
 /// What the analysis was based on, to tell later whether it still holds.
@@ -89,7 +116,7 @@ fn basis(inputs: &Inputs) -> Vec<(String, String)> {
         ("가까운 역 사이 연속 4선화", joined),
         ("통행 방향", side.to_string()),
         ("템플릿", TEMPLATE_NAME.to_string()),
-        ("모드", "분석만 (시설은 바꾸지 않음)".to_string()),
+        ("모드", if inputs.build { "자동 건설 1차 (단선 역 교행선만)" } else { "분석만 (시설은 바꾸지 않음)" }.to_string()),
         ("건물", "건물 충돌 미검사".to_string()),
         ("도로·물", "조회 안 함 — 공간 미검증".to_string()),
         ("RB 종착 후보", "노선(route=train) 정보를 받지 않아 판정 안 함".to_string()),
@@ -130,4 +157,19 @@ pub(super) fn digest(json: &str) -> String {
 /// `(lat, lon)` of a Mercator point.
 fn lat_lon(p: (f64, f64)) -> (f64, f64) {
     mercator_to_latlon(p.0, p.1)
+}
+
+/// Ground distance (m) between two nearby `(lat, lon)` points.
+fn ground_gap(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let cos = a.0.to_radians().cos();
+    dist((a.0 * METERS_PER_DEGREE, a.1 * METERS_PER_DEGREE * cos), (b.0 * METERS_PER_DEGREE, b.1 * METERS_PER_DEGREE * cos))
+}
+
+/// The Mercator point lies inside the selected `area`, clear of its edge.
+fn inside(area: Option<(f64, f64, f64, f64)>, p: (f64, f64)) -> bool {
+    let Some((south, west, north, east)) = area else { return true };
+    let (lat, lon) = lat_lon(p);
+    let dlat = BOUNDARY_MARGIN / METERS_PER_DEGREE;
+    let dlon = dlat / lat.to_radians().cos();
+    lat > south + dlat && lat < north - dlat && lon > west + dlon && lon < east - dlon
 }

@@ -1,0 +1,236 @@
+//! Building the plans and checking them: the OSM data with the planned
+//! facilities is imported again, and each station is analysed afresh. A
+//! station that does not come out as planned (passing possible, one more
+//! platform track, no more unresolved single track around it, the main
+//! track's curves as wide as before in the game) loses its plan as a whole,
+//! and the rest are imported again without it.
+
+use serde_json::Value;
+
+use crate::error::{CoreError, Result};
+use crate::geo::latlon_to_mercator;
+use crate::nrc1::NrclipFile;
+
+use super::super::geometry::{bbox, dist, point_polyline_dist};
+use super::super::join::blueprint_lines;
+use super::super::ImportOutput;
+use super::construction::{Line, Plan, LOOP_RADIUS};
+use super::report::ReinforcementReport;
+use super::synthesis::with_plans;
+use super::{ground_gap, STATUS_NO_LOOP, STATUS_PASSING, UNNAMED};
+
+/// Imports with the plans at most this many times, dropping the failed ones each time.
+const MAX_ROUNDS: usize = 3;
+/// A station found again after building lies this close (m) to where it was.
+const SAME_STATION: f64 = 300.0;
+/// Unresolved single track this close (m) to a station counts against its plan.
+const CHECK_RADIUS: f64 = 1000.0;
+/// The game's track this close (m) to the main track's line is on it.
+const ON_MAIN: f64 = 0.5;
+/// A run of linked tracks along this share of the line is the main track
+/// (the new loop runs that close to it only by its switches).
+const MAIN_SHARE: f64 = 0.25;
+/// Points per curve where the game's track is read.
+const CURVE_SAMPLES: u32 = 16;
+/// Curves at least this wide (m) are as fast as straight track: at about 1 m/s² of
+/// lateral acceleration they allow over 350 km/h, so the track kind, not the curve,
+/// limits the speed.
+const STRAIGHT_RADIUS: f64 = 10_000.0;
+/// Share of the main track's tightest radius lost to rounding that still counts as kept.
+const RADIUS_TOLERANCE: f64 = 0.01;
+const BASIS_INPUT: &str = "입력 데이터";
+const BASIS_MODE: &str = "모드";
+const NOT_FOUND: &str = "건설 후 역을 다시 찾지 못함";
+const PLATFORM_ELSEWHERE: &str = "새 승강장이 이 역에 붙지 않음";
+const STILL_NO_PASSING: &str = "건설 후 다시 분석해도 교행 불가";
+const MORE_UNRESOLVED: &str = "건설 후 단선 교착 방지 미해결 구간이 늘어남";
+const MAIN_LOST: &str = "건설 후 본선을 다시 찾지 못함";
+const MAIN_SLOWER: &str = "본선 곡선이 급해져 속도가 떨어짐";
+const IMPORT_FAILED: &str = "건설한 데이터를 가져오지 못함";
+const TOO_MANY_ROUNDS: &str = "검증 반복 한도 초과";
+const OVERLAPS: &str = "다른 역의 새 시설과 겹침";
+const BUILT_PLAN: &str = "교행선 1선·분기 2개·승강장 1개 자동 건설 (건설 후 다시 분석: 교행 가능)";
+const BUILT_TEMPLATE: &str = "Standard Island 간격 + 양끝 단선↔2선 분기 (2-Bypass 분기 모양 차용, 실제 선로 따라 휨)";
+const BUILT_REASONS: [&str; 2] = ["도로·물·건물 미검사 — 게임에서 건설 가능 여부 미확인", "본선은 단선 그대로라 방향 태그 없음 (교행선에만 방향 태그)"];
+
+/// A station whose loop is not built, and why.
+#[derive(Debug, Clone)]
+pub(super) struct Refusal {
+    pub station: String,
+    pub at: (f64, f64),
+    pub reason: String,
+}
+
+/// What the first import planned.
+#[derive(Debug, Default)]
+pub(in super::super) struct Plans {
+    pub(super) planned: Vec<Plan>,
+    pub(super) refused: Vec<Refusal>,
+}
+
+impl Plans {
+    /// Plans one after another, refusing one that takes ground an earlier one took.
+    pub(super) fn add(&mut self, plan: std::result::Result<Plan, Refusal>) {
+        match plan {
+            Ok(p) if self.planned.iter().any(|q| q.overlaps(&p)) => self.refused.push(refusal(&p, OVERLAPS)),
+            Ok(p) => self.planned.push(p),
+            Err(r) => self.refused.push(r),
+        }
+    }
+}
+
+fn refusal(p: &Plan, reason: &str) -> Refusal {
+    Refusal { station: p.station.clone(), at: p.at, reason: reason.to_string() }
+}
+
+/// Build what `first`, the import of `json`, planned and check it, importing
+/// again with `run`. Returns the import with every plan that holds, or
+/// `first` when none does, with the outcome in its report.
+pub(in super::super) fn build(
+    json: &str,
+    first: ImportOutput,
+    plans: Plans,
+    run: &dyn Fn(&str) -> Result<ImportOutput>,
+    on_progress: &dyn Fn(&str),
+) -> Result<ImportOutput> {
+    let Plans { mut planned, mut refused } = plans;
+    let data: Value = serde_json::from_str(json).map_err(|e| CoreError::Parse { format: "osm", detail: e.to_string() })?;
+    let before = first.report.reinforcement.clone().unwrap_or_default();
+    let first_lines = game_lines(&first);
+    for _ in 0..MAX_ROUNDS {
+        if planned.is_empty() { break; }
+        on_progress("Building passing loops...");
+        let out = match run(&with_plans(&data, &planned).to_string()) {
+            Ok(out) => out,
+            Err(e) => {
+                refused.extend(planned.drain(..).map(|p| refusal(&p, &format!("{IMPORT_FAILED}: {e}"))));
+                break;
+            }
+        };
+        let after = Pass { report: out.report.reinforcement.clone().unwrap_or_default(), unresolved: &out.report.unresolved_single_track, lines: game_lines(&out) };
+        let was = Pass { report: before.clone(), unresolved: &first.report.unresolved_single_track, lines: first_lines.clone() };
+        let (held, failed): (Vec<_>, Vec<_>) = planned.into_iter()
+            .map(|p| { let r = check(&was, &after, &p); (p, r) })
+            .partition(|(_, r)| r.is_ok());
+        if failed.is_empty() {
+            let built: Vec<(Plan, [f64; 2])> = held.into_iter().filter_map(|(p, r)| Some((p, r.ok()?))).collect();
+            return Ok(finished(out, &built, &refused, &before));
+        }
+        planned = held.into_iter().map(|(p, _)| p).collect();
+        refused.extend(failed.iter().map(|(p, r)| refusal(p, r.as_ref().err().map_or("", String::as_str))));
+    }
+    refused.extend(planned.iter().map(|p| refusal(p, TOO_MANY_ROUNDS)));
+    Ok(finished(first, &[], &refused, &before))
+}
+
+/// One import as the checks read it.
+struct Pass<'a> {
+    report: ReinforcementReport,
+    unresolved: &'a [(f64, f64)],
+    /// The game's tracks, each run of linked tracks a line (Mercator).
+    lines: Vec<Line>,
+}
+
+/// Whether the station of `plan` came out as planned, with the main track's
+/// tightest radius (m) before and after, else why not.
+fn check(before: &Pass, after: &Pass, plan: &Plan) -> std::result::Result<[f64; 2], String> {
+    let (Some(was), Some(now)) = (find(&before.report, &plan.station, plan.at), find(&after.report, &plan.station, plan.at)) else { return Err(NOT_FOUND.into()) };
+    let (was, now) = (&before.report.stations[was], &after.report.stations[now]);
+    let near = |list: &[(f64, f64)]| list.iter().filter(|&&p| ground_gap(p, plan.at) <= CHECK_RADIUS).count();
+    let (Some(r0), Some(r1)) = (main_radius(&before.lines, plan), main_radius(&after.lines, plan)) else { return Err(MAIN_LOST.into()) };
+    if now.platform_tracks != was.platform_tracks + 1 {
+        Err(PLATFORM_ELSEWHERE.into())
+    } else if !now.rows.iter().any(|r| r.status == STATUS_PASSING) {
+        Err(STILL_NO_PASSING.into())
+    } else if near(after.unresolved) > near(before.unresolved) {
+        Err(MORE_UNRESOLVED.into())
+    } else if r1 < r0.min(STRAIGHT_RADIUS) * (1.0 - RADIUS_TOLERANCE) {
+        Err(format!("{MAIN_SLOWER} (최소 곡선반경 {} → {})", radius_text(r0), radius_text(r1)))
+    } else {
+        Ok([r0, r1])
+    }
+}
+
+/// The game's tracks of an import, each run of linked tracks a line.
+fn game_lines(out: &ImportOutput) -> Vec<Line> {
+    NrclipFile::from_bytes(&out.bytes).map(|file| {
+        blueprint_lines(&file, CURVE_SAMPLES).into_iter()
+            .map(|line| line.into_iter().map(|(lat, lon)| latlon_to_mercator(lat, lon)).collect())
+            .collect()
+    }).unwrap_or_default()
+}
+
+/// Tightest radius (m) of the game's main track along the plan's stretch of
+/// it, `None` when no run of tracks follows it.
+fn main_radius(lines: &[Line], plan: &Plan) -> Option<f64> {
+    let reach = ON_MAIN / plan.scale;
+    let area = bbox(plan.main.iter().copied(), reach);
+    let inside = |p: &(f64, f64)| p.0 > area.0 && p.0 < area.2 && p.1 > area.1 && p.1 < area.3;
+    let near = |p: (f64, f64), line: &[(f64, f64)]| point_polyline_dist(p, line) <= reach;
+    let on_main: Vec<&Line> = lines.iter()
+        .filter(|line| line.iter().any(inside))
+        .filter(|line| plan.main.iter().filter(|&&p| near(p, line)).count() as f64 >= plan.main.len() as f64 * MAIN_SHARE)
+        .collect();
+    (!on_main.is_empty()).then(|| on_main.iter()
+        .flat_map(|line| line.windows(3).filter(|w| inside(&w[1]) && near(w[1], &plan.main)).map(|w| circumradius(w[0], w[1], w[2]) * plan.scale))
+        .fold(f64::INFINITY, f64::min))
+}
+
+/// Radius of the circle through three points, infinite when they lie on a line.
+fn circumradius(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
+    let cross = ((b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)).abs();
+    if cross == 0.0 { f64::INFINITY } else { dist(a, b) * dist(b, c) * dist(a, c) / (2.0 * cross) }
+}
+
+/// A radius for the report: wide curves read as straight.
+fn radius_text(r: f64) -> String {
+    if r >= STRAIGHT_RADIUS { "직선".into() } else { format!("{r:.0} m") }
+}
+
+/// Index of the station `name` near `at` in a report. A station without a
+/// name is named by its place, which building may move a little.
+fn find(report: &ReinforcementReport, name: &str, at: (f64, f64)) -> Option<usize> {
+    let unnamed = name.starts_with(UNNAMED);
+    report.stations.iter().enumerate()
+        .filter(|(_, s)| s.name == name || (unnamed && s.name.starts_with(UNNAMED)))
+        .map(|(i, s)| (ground_gap((s.lat, s.lon), at), i))
+        .filter(|(gap, _)| *gap <= SAME_STATION)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, i)| i)
+}
+
+/// The import `out` with what was built, with the main track's tightest
+/// radius before and after, and what was not, written into its report.
+fn finished(mut out: ImportOutput, built: &[(Plan, [f64; 2])], refused: &[Refusal], first: &ReinforcementReport) -> ImportOutput {
+    let Some(report) = out.report.reinforcement.as_mut() else { return out };
+    let input = first.basis.iter().find(|(k, _)| k == BASIS_INPUT).map(|(_, v)| v.clone());
+    for (k, v) in &mut report.basis {
+        match k.as_str() {
+            BASIS_INPUT => if let Some(input) = &input { v.clone_from(input); },
+            BASIS_MODE => *v = format!("자동 건설 1차 (단선 역 교행선만) — 건설 {}곳, 만들지 않음 {}곳", built.len(), refused.len()),
+            _ => {}
+        }
+    }
+    for (plan, [r0, r1]) in built {
+        let Some(i) = find(report, &plan.station, plan.at) else { continue };
+        let speed = format!(
+            "새 분기: 곡선반경 ≈{LOOP_RADIUS:.0} m (템플릿 ≈970–1040 m보다 완만) → 추정 ≈110 km/h 이상, 게임 미검증 / 본선: 최소 곡선반경 {} → {} (선로 위치 그대로, 분기점만 추가) → 속도 유지",
+            radius_text(*r0), radius_text(*r1),
+        );
+        report.stations[i].rows.iter_mut().filter(|r| r.status == STATUS_PASSING).for_each(|row| {
+            row.plan = BUILT_PLAN.into();
+            row.template = BUILT_TEMPLATE.into();
+            row.branch_speed.clone_from(&speed);
+            row.reasons = BUILT_REASONS.map(String::from).to_vec();
+        });
+        report.built.push(plan.station.clone());
+    }
+    for r in refused {
+        let Some(i) = find(report, &r.station, r.at) else { continue };
+        report.stations[i].rows.iter_mut().filter(|row| row.status == STATUS_NO_LOOP).for_each(|row| {
+            row.plan = format!("만들지 않음 — {}", r.reason);
+            row.reasons.insert(0, r.reason.clone());
+        });
+    }
+    out
+}

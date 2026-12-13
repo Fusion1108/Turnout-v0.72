@@ -5,14 +5,13 @@
 use crate::types::StationGroup;
 
 use super::super::catalog::Category;
-use super::super::geometry::dist;
 use super::super::network::Network;
 use super::super::platforms::Stretch;
 use super::super::signals::{direction_conflict, local_directions};
 use super::graph::{dot, Graph, Leg, Pos};
 use super::passing::{check, middle, platform_end, point, Check};
 use super::report::{DirectionRow, StationAnalysis};
-use super::{lat_lon, Inputs, STATUS_NO_OVERTAKING, STATUS_PASSING};
+use super::{ground_gap, inside, lat_lon, Inputs, STATUS_NO_LOOP, STATUS_NO_OVERTAKING, STATUS_PASSING, UNNAMED};
 
 pub(super) const SECTION_DOUBLE: &str = "복선";
 pub(super) const SECTION_SINGLE: &str = "단선";
@@ -47,8 +46,6 @@ const PROBE_HALF_WIDTH: f64 = 30.0;
 const ALIGNED_COS: f64 = 0.9;
 /// Tracks closer than this (m) belong to one line.
 const LINE_GAP: f64 = 15.0;
-/// Track ends closer than this (m) to the selected area's edge are where the data stops.
-const BOUNDARY_MARGIN: f64 = 50.0;
 /// New loops and their switches reach this far (m) past the platform, as in 2-Bypass.
 const TEMPLATE_REACH: f64 = 250.0;
 /// How far (m) along the tracks the next station in a direction is looked for.
@@ -61,12 +58,11 @@ const MAX_TOWARD_NAMES: usize = 3;
 const LENGTH_TOLERANCE: f64 = 1.0;
 /// Unresolved single track this close (m) belongs to the station.
 const UNRESOLVED_NEAR: f64 = 500.0;
-const METERS_PER_DEGREE: f64 = 111_320.0;
 const BRANCH_SPEED: &str = "추정 ≈110 km/h (템플릿 Medium speed 분기 곡선반경 ≈970–1040 m, 실제 선로 종류에서도 반경 같음) — 미검증";
+/// New tracks would run past the end of the data.
+const REASON_EDGE: &str = "경계 걸림";
 const SPACE_UNCHECKED: &str = "미검증 (도로·물 조회 전)";
 const BUILDINGS_UNCHECKED: &str = "건물 충돌 미검사";
-/// Name of a station OSM gives no name.
-const UNNAMED: &str = "이름 없는 역";
 /// Where an undecided row points: no direction could be told.
 const UNKNOWN_TOWARD: &str = "방향 미상";
 /// Tracks of a line with a second double track beside the first.
@@ -137,7 +133,9 @@ struct Look<'a> {
     next_gap: [f64; 2],
 }
 
-pub(super) fn analyse(inputs: &Inputs, [g, two_way]: [&Graph; 2], stations: &[Station], index: usize) -> StationAnalysis {
+/// The analysis of station `index`, and its through platforms when it is a
+/// single-track station that wants a passing loop.
+pub(super) fn analyse<'a>(inputs: &'a Inputs<'a>, [g, two_way]: [&'a Graph<'a>; 2], stations: &'a [Station], index: usize) -> (StationAnalysis, Option<Vec<&'a Stretch>>) {
     let platforms: Vec<&Stretch> = stations[index].members.iter().map(|&i| &inputs.stretches[i])
         .filter(|s| s.category == Category::Rail)
         .collect();
@@ -151,8 +149,8 @@ pub(super) fn analyse(inputs: &Inputs, [g, two_way]: [&Graph; 2], stations: &[St
     look.run()
 }
 
-impl Look<'_> {
-    fn run(&self) -> StationAnalysis {
+impl<'a> Look<'a> {
+    fn run(&self) -> (StationAnalysis, Option<Vec<&'a Stretch>>) {
         let station = &self.stations[self.index];
         let (lat, lon) = lat_lon(station.centre);
         let ends: Vec<[End; 2]> = self.platforms.iter().map(|p| [1, -1].map(|s| self.end(p, s, PROBE_BEYOND))).collect();
@@ -200,7 +198,8 @@ impl Look<'_> {
             }
             rows
         };
-        StationAnalysis {
+        let wants_loop = rows.iter().any(|r| r.status == STATUS_NO_LOOP && r.reasons.first().is_none_or(|r| r != REASON_EDGE));
+        let analysis = StationAnalysis {
             name: station.name.clone(),
             lat,
             lon,
@@ -211,7 +210,8 @@ impl Look<'_> {
             lengths_m: self.platforms.iter().map(|p| (p.end - p.start).round()).collect(),
             conflict: self.conflict(),
             rows,
-        }
+        };
+        (analysis, wants_loop.then_some(through))
     }
 
     /// The way along platform `p`'s route that points to side `s` of the station.
@@ -232,11 +232,7 @@ impl Look<'_> {
 
     /// The point lies inside the selected area, clear of its edge.
     fn inside(&self, p: (f64, f64)) -> bool {
-        let Some((south, west, north, east)) = self.inputs.extras.area else { return true };
-        let (lat, lon) = lat_lon(p);
-        let dlat = BOUNDARY_MARGIN / METERS_PER_DEGREE;
-        let dlon = dlat / lat.to_radians().cos();
-        lat > south + dlat && lat < north - dlat && lon > west + dlon && lon < east - dlon
+        inside(self.inputs.extras.area, p)
     }
 
     /// The kind of line on side `s` from its tracks `first` beside the
@@ -421,7 +417,7 @@ impl Look<'_> {
             return self.too_short(DirectionRow { status: "교행 불가 (유효 길이 부족)".into(), waiting_m: waiting_on_loops(&checks), ..base });
         }
         self.planned(DirectionRow {
-            status: "교행 불가 (교행선 없음)".into(),
+            status: STATUS_NO_LOOP.into(),
             shortfalls: vec!["선로 수 부족".into()],
             template: "Standard Island + 양끝 단선↔2선 분기 (2-Bypass 분기 모양 차용)".into(),
             plan: "교행선 1선과 분기 2개 추가해 2선 교행역으로 (3단계에서 건설)".into(),
@@ -506,7 +502,7 @@ impl Look<'_> {
         row.signals = NEW_SIGNALS.into();
         row.reasons.extend([SPACE_UNCHECKED.to_string(), BUILDINGS_UNCHECKED.to_string()]);
         if platforms.iter().any(|p| self.reaches_edge(p)) {
-            row.reasons.insert(0, "경계 걸림".into());
+            row.reasons.insert(0, REASON_EDGE.into());
             row.plan = "만들지 않음 (지도 경계에 걸림)".into();
         }
         row
@@ -635,10 +631,8 @@ impl Look<'_> {
         if !self.inputs.extras.place_signals {
             return ("신호 자동 배치 꺼짐 — 신호 없음".into(), true);
         }
-        let (lat, lon) = lat_lon(self.stations[self.index].centre);
-        let near = self.inputs.unresolved.iter().any(|&(a, b)| {
-            dist((a * METERS_PER_DEGREE, b * METERS_PER_DEGREE * lat.to_radians().cos()), (lat * METERS_PER_DEGREE, lon * METERS_PER_DEGREE * lat.to_radians().cos())) <= UNRESOLVED_NEAR
-        });
+        let at = lat_lon(self.stations[self.index].centre);
+        let near = self.inputs.unresolved.iter().any(|&p| ground_gap(p, at) <= UNRESOLVED_NEAR);
         if near {
             ("단선 교착 방지 미해결 — 예전 양방향 신호 유지".into(), true)
         } else {

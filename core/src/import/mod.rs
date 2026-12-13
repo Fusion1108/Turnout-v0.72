@@ -215,7 +215,9 @@ pub struct ImportOutput {
 }
 
 /// Import `OpenRailwayMap` Overpass JSON into a Nimby Rails .nrclip file, with
-/// track kinds, stations and signals as chosen in `extras`.
+/// track kinds, stations and signals as chosen in `extras`. Where building
+/// the reinforcement is chosen, the planned facilities are added to the data
+/// and it is imported again to check them.
 pub fn import_orm(
     json: &str,
     name: &str,
@@ -229,6 +231,28 @@ pub fn import_orm(
 ) -> Result<ImportOutput> {
     let widened = spacing::widen_parallel_tracks(json, railway_types, extras.settings.track_spacing_factor);
     let json = widened.as_ref();
+    let pass = |data: &str, build: bool| import_pass(data, name, railway_types, apply_speed_limits, clip_to_bbox, tangent_mode, type_speed_overrides, extras, build, on_progress);
+    let build = extras.create_stations && extras.reinforce.is_some_and(ReinforceOptions::builds);
+    let (first, plans) = pass(json, build)?;
+    if !build {
+        return Ok(first);
+    }
+    reinforce::build(json, first, plans, &|data| pass(data, false).map(|(out, _)| out), on_progress)
+}
+
+/// One import of tracks already spread apart, and what it plans to build.
+fn import_pass(
+    json: &str,
+    name: &str,
+    railway_types: &[String],
+    apply_speed_limits: bool,
+    clip_to_bbox: Option<(f64, f64, f64, f64)>,
+    tangent_mode: bool,
+    type_speed_overrides: &HashMap<String, u32>,
+    extras: &ImportExtras,
+    build: bool,
+    on_progress: &dyn Fn(&str),
+) -> Result<(ImportOutput, reinforce::Plans)> {
     let (mut simplified, route_data, osm, joints) = prepare_routes(json, railway_types, clip_to_bbox, &extras.existing_tracks, on_progress)?;
     let mut planner = Planner::new(json, railway_types, &route_data, &simplified, extras)?;
     on_progress("Finding platforms...");
@@ -260,12 +284,12 @@ pub fn import_orm(
     }
 
     on_progress("Placing stations and signals...");
-    let (parts, mut report) = planner.finish(&mut track_nodes)?;
+    let (parts, mut report, plans) = planner.finish(&mut track_nodes, build)?;
     report.joints = joints;
 
     on_progress("Serializing blueprint...");
     let bytes = serialize_to_nrclip(track_nodes, name, parts)?;
-    Ok(ImportOutput { bytes, node_count, report })
+    Ok((ImportOutput { bytes, node_count, report }, plans))
 }
 
 // ══════════════════════════════════════════════════════════════════════

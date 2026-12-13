@@ -188,7 +188,7 @@ fn directions(route: &RouteInfo, samples: &[Sample], f: &Features, s: &StationIm
 
 /// The running direction of a track whose neighbour lies on `side`: with
 /// right-hand running the other track lies on the left of travel.
-fn keep_right(side: i8, left_hand: bool) -> i8 {
+pub(super) fn keep_right(side: i8, left_hand: bool) -> i8 {
     if left_hand { -side } else { side }
 }
 

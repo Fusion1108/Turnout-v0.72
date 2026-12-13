@@ -24,6 +24,10 @@ pub struct ReinforcementReport {
     pub bottlenecks: Vec<Bottleneck>,
     /// Stations whose section or shape could not be told.
     pub uncertain: usize,
+    /// Whether only the analysis ran, with nothing built.
+    pub analysis_only: bool,
+    /// Stations that got a passing loop built.
+    pub built: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -18,6 +18,8 @@ pub fn Settings(
     set_reinforce: WriteSignal<bool>,
     join_close_stations: ReadSignal<bool>,
     set_join_close_stations: WriteSignal<bool>,
+    analysis_only: ReadSignal<bool>,
+    set_analysis_only: WriteSignal<bool>,
 ) -> impl IntoView {
     let reinforce_on = move || reinforce.get() && create_stations.get();
     view! {
@@ -64,8 +66,10 @@ pub fn Settings(
                     <span class="label">"역 보강(추월·교행·회차)"</span>
                 </li>
                 <Show when=reinforce_on>
-                    <li class="sub-option disabled" title="자동 건설은 아직 없습니다 (3단계). 지금은 분석만 합니다">
-                        <i class="fa-solid fa-square-check"></i>
+                    <li class="sub-option" on:click=move |_| set_analysis_only.update(|v| *v = !*v)
+                        title="끄면 교행선이 없는 단선 역에 교행선과 승강장을 자동으로 만듭니다 (3단계 1차: 단선 역 교행선만)"
+                    >
+                        <i class=move || if analysis_only.get() { "fa-solid fa-square-check" } else { "fa-regular fa-square" }></i>
                         <span class="label">"분석만 하기(건설 안 함)"</span>
                     </li>
                     <li class="sub-option" on:click=move |_| set_join_close_stations.update(|v| *v = !*v)

@@ -6,11 +6,15 @@ use std::collections::HashMap;
 
 use serde_json::{json, Value};
 use turnout_core::nrc1::NrclipFile;
-use turnout_core::import::{import_orm, ImportExtras, ImportOutput, ReinforceOptions, ReinforcementReport, StationAnalysis, StationImportSettings};
+use turnout_core::import::{blueprint_lines, import_orm, ImportExtras, ImportOutput, ReinforceOptions, ReinforcementReport, StationAnalysis, StationImportSettings};
 
 const LAT0: f64 = 50.1;
 const LON0: f64 = 8.6;
 const DEG_PER_M: f64 = 1.0 / 111_320.0;
+/// Tracks this close (m) are in the same place.
+const SAME_PLACE: f64 = 0.05;
+/// Points per curve where tracks are compared.
+const CURVE_SAMPLES: u32 = 16;
 
 fn node(id: u64, east: f64, north: f64) -> Value {
     json!({"type": "node", "id": id, "lat": LAT0 + north * DEG_PER_M, "lon": LON0 + east * DEG_PER_M / LAT0.to_radians().cos()})
@@ -328,4 +332,65 @@ fn each_direction_is_named_by_the_next_station_along_the_tracks() {
     let towards = |name: &str| { let mut t: Vec<String> = station(&report, name).rows.iter().map(|r| r.toward.clone()).collect(); t.sort(); t };
     assert_eq!(towards("대피역"), ["(지도 안에 다음 역 없음)", "통과역"], "{report:#?}");
     assert_eq!(towards("통과역"), ["(지도 안에 다음 역 없음)", "대피역"], "{report:#?}");
+}
+
+fn building(left_hand: bool) -> ImportExtras {
+    let mut e = extras(true);
+    e.reinforce = Some(ReinforceOptions { analysis_only: false, ..ReinforceOptions::default() });
+    e.settings.left_hand_traffic = left_hand;
+    e
+}
+
+/// Where the game lays a blueprint's tracks, `(north, east)` metres, with
+/// `samples` points per curve.
+fn places(out: &ImportOutput, samples: u32) -> Vec<Vec<(f64, f64)>> {
+    let file = NrclipFile::from_bytes(&out.bytes).expect("reads back");
+    blueprint_lines(&file, samples).into_iter()
+        .map(|line| line.into_iter().map(|(lat, lon)| ((lat - LAT0) / DEG_PER_M, (lon - LON0) / DEG_PER_M * LAT0.to_radians().cos())).collect())
+        .collect()
+}
+
+/// Distance (m) from `p` to the segment `a`–`b`.
+fn to_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+}
+
+#[test]
+fn a_single_track_station_without_a_loop_gets_one() {
+    for left_hand in [false, true] {
+        let json = single_line();
+        let out = import(&json, &building(left_hand));
+        let report = out.report.reinforcement.as_ref().expect("analysis asked for");
+        assert_eq!(report.built, ["간이역"], "{report:#?}");
+        let halt = station(report, "간이역");
+        assert_eq!(statuses(halt), ["교행 가능"], "left hand {left_hand}: {halt:#?}");
+        assert_eq!(halt.platform_tracks, 2, "{halt:#?}");
+        assert!(halt.rows[0].plan.starts_with("교행선 1선") && halt.rows[0].branch_speed.contains("본선"), "{halt:#?}");
+        assert_eq!(statuses(station(report, "교행역")), ["교행 가능"]);
+        assert!(report.basis.iter().any(|(k, v)| k == "모드" && v.contains("건설 1곳")), "{:?}", report.basis);
+        assert!(out.report.unresolved_single_track.is_empty(), "{:?}", out.report.unresolved_single_track);
+        // Nothing existing moves, and building again adds nothing more.
+        let before = places(&import(&json, &extras(true)), 1);
+        let after = places(&out, CURVE_SAMPLES);
+        let kept = |p: &(f64, f64)| after.iter().any(|line| line.windows(2).any(|w| to_segment(*p, w[0], w[1]) < SAME_PLACE));
+        let moved: Vec<&(f64, f64)> = before.iter().flatten().filter(|p| !kept(p)).collect();
+        assert!(moved.is_empty(), "existing tracks moved at {moved:?}");
+        assert!(after.len() > before.len(), "no track added");
+        assert_eq!(layout(&out), layout(&import(&json, &building(left_hand))));
+    }
+}
+
+#[test]
+fn no_loop_is_built_where_other_tracks_leave_no_room() {
+    let mut el: Vec<Value> = serde_json::from_str::<Value>(&single_line()).expect("json")["elements"].as_array().expect("elements").clone();
+    track(&mut el, 90, 9000, 500.0, 1500.0, 6.0);
+    track(&mut el, 91, 9100, 500.0, 1500.0, -12.0);
+    let out = import(&json!({"elements": el}).to_string(), &building(false));
+    let report = out.report.reinforcement.expect("analysis asked for");
+    assert!(report.built.is_empty(), "{report:#?}");
+    let halt = station(&report, "간이역");
+    assert!(halt.rows.iter().all(|r| r.plan.starts_with("만들지 않음") && r.reasons[0].starts_with("공간 부족")), "{halt:#?}");
 }

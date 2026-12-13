@@ -1,11 +1,13 @@
 //! The station reinforcement part of the import result: per station and
-//! direction whether trains can overtake, pass or turn back, and what would
-//! be built (nothing is built yet).
+//! direction whether trains can overtake, pass or turn back, what would be
+//! built, and what was built when building is on.
 
 use leptos::{component, view, IntoView, CollectView};
 use turnout_core::import::{DirectionRow, ReinforcementReport, StationAnalysis};
 
 const PERCENT: f64 = 100.0;
+const ANALYSIS_HINT: &str = "분석만 했습니다. 블루프린트의 선로·승강장·신호는 바뀌지 않았고, 결과는 CSV로 블루프린트 폴더에 저장했습니다.";
+const BUILD_HINT: &str = "자동 건설(1차: 단선 역 교행선만)을 켜고 만들었습니다. 기존 선로·승강장은 옮기지 않았고, 결과는 CSV로 블루프린트 폴더에 저장했습니다.";
 
 fn row_item(row: &DirectionRow) -> impl IntoView {
     let flagged = !row.shortfalls.is_empty() || !row.reasons.is_empty();
@@ -43,13 +45,17 @@ fn station_item(s: &StationAnalysis) -> impl IntoView {
 
 #[component]
 pub fn ReinforcementResult(report: ReinforcementReport) -> impl IntoView {
-    let ReinforcementReport { basis, stations, unmet, bottlenecks, uncertain } = report;
+    let ReinforcementReport { basis, stations, unmet, bottlenecks, uncertain, analysis_only, built } = report;
     let count = stations.len();
     let share = if count == 0 { 0.0 } else { uncertain as f64 / count as f64 * PERCENT };
     view! {
         <section id="reinforcement-result">
             <h3>{format!("역 보강 분석: 일반철도 역 {count}개")}</h3>
-            <p class="hint">"분석만 했습니다. 블루프린트의 선로·승강장·신호는 바뀌지 않았고, 결과는 CSV로 블루프린트 폴더에 저장했습니다."</p>
+            <p class="hint">{if analysis_only { ANALYSIS_HINT } else { BUILD_HINT }}</p>
+            {(!analysis_only).then(|| view! {
+                <h4>{format!("교행선을 만든 역 {}곳", built.len())}</h4>
+                <ul>{built.into_iter().map(|b| view! { <li>{b}</li> }).collect_view()}</ul>
+            })}
             <p>{format!("구간 불확실·판정 불가 {uncertain} 역 ({share:.0}%)")}</p>
             {(!unmet.is_empty()).then(|| view! {
                 <h4>{format!("추월 기능 미충족 {}곳", unmet.len())}</h4>

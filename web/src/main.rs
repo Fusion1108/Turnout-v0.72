@@ -101,6 +101,9 @@ fn App() -> impl IntoView {
     let (join_close_stations, set_join_close_stations) = create_signal(
         utils::load_bool("join_close_stations", false)
     );
+    let (analysis_only, set_analysis_only) = create_signal(
+        utils::load_bool("reinforce_analysis_only", true)
+    );
     // Persist on change
     create_effect(move |_| {
         utils::save_bool("apply_speed_limits", apply_speed_limits.get());
@@ -125,6 +128,9 @@ fn App() -> impl IntoView {
     });
     create_effect(move |_| {
         utils::save_bool("join_close_stations", join_close_stations.get());
+    });
+    create_effect(move |_| {
+        utils::save_bool("reinforce_analysis_only", analysis_only.get());
     });
     create_effect(move |_| {
         let types = enabled_types.get();
@@ -177,6 +183,7 @@ fn App() -> impl IntoView {
                         join_blueprints=join_blueprints
                         reinforce=reinforce
                         join_close_stations=join_close_stations
+                        analysis_only=analysis_only
                         set_drawer_open=set_drawer_open
                     />
                     <components::Search />
@@ -207,6 +214,8 @@ fn App() -> impl IntoView {
                                 set_reinforce=set_reinforce
                                 join_close_stations=join_close_stations
                                 set_join_close_stations=set_join_close_stations
+                                analysis_only=analysis_only
+                                set_analysis_only=set_analysis_only
                             />
                         </aside>
                     </Show>

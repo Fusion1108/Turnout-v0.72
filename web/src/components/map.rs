@@ -125,6 +125,7 @@ pub fn Map(
     join_blueprints: ReadSignal<bool>,
     reinforce: ReadSignal<bool>,
     join_close_stations: ReadSignal<bool>,
+    analysis_only: ReadSignal<bool>,
     set_drawer_open: WriteSignal<bool>,
 ) -> impl IntoView {
     let map_ref = create_node_ref::<html::Div>();
@@ -527,7 +528,10 @@ pub fn Map(
             place_signals: place_signals.get_untracked(),
             join_blueprints: join_blueprints.get_untracked(),
             reinforce: (stations && reinforce.get_untracked())
-                .then(|| ReinforceOptions { join_close_stations: join_close_stations.get_untracked() }),
+                .then(|| ReinforceOptions {
+                    analysis_only: analysis_only.get_untracked(),
+                    join_close_stations: join_close_stations.get_untracked(),
+                }),
             area: Some((s, w, n, e)),
             ..ImportExtras::default()
         };
