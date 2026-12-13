@@ -24,11 +24,17 @@ fn rail() -> Value {
     json!({"railway": "rail", "maxspeed": "160"})
 }
 
-/// A straight track of nodes `first + i` every 100 m from `x0` to `x1` at `y`.
-fn track(el: &mut Vec<Value>, id: u64, first: u64, x0: f64, x1: f64, y: f64) -> Vec<u64> {
+/// Nodes `first + i` every 100 m from `x0` to `x1` at `y`.
+fn line_nodes(el: &mut Vec<Value>, first: u64, x0: f64, x1: f64, y: f64) -> Vec<u64> {
     let n = ((x1 - x0) / 100.0).round() as u64;
     let ids: Vec<u64> = (0..=n).map(|i| first + i).collect();
     el.extend(ids.iter().map(|&i| node(i, x0 + (i - first) as f64 * 100.0, y)));
+    ids
+}
+
+/// A straight track along `line_nodes`.
+fn track(el: &mut Vec<Value>, id: u64, first: u64, x0: f64, x1: f64, y: f64) -> Vec<u64> {
+    let ids = line_nodes(el, first, x0, x1, y);
     el.push(way(id, &ids, &rail()));
     ids
 }
@@ -84,6 +90,27 @@ fn single_line() -> String {
     stop_area(&mut el, 81, &[71], "간이역");
     platform(&mut el, 72, 5600.0, 5990.0, -4.0, -2.0);
     stop_area(&mut el, 82, &[72], "종착역");
+    json!({"elements": el}).to_string()
+}
+
+/// A 6 km single track whose passing loop at "교행역" lies `side` × 5–6 m
+/// beside it, with the platform on the main track on the far side. A yard
+/// track runs straight on from the loop's middle, where the loop bends out
+/// beside a siding: the two halves of the loop are separate tracks, each
+/// with its own nearest neighbour, the main track or the siding.
+fn single_line_with_yard_loop(side: f64) -> String {
+    let mut el = Vec::new();
+    let main = track(&mut el, 1, 5000, 0.0, 6000.0, 0.0);
+    let first = track(&mut el, 2, 6028, 2800.0, 3300.0, side * 5.0);
+    let middle = first[first.len() - 1];
+    el.push(way(3, &[main[25], first[0]], &rail()));
+    let yard = line_nodes(&mut el, 6134, 3400.0, 3500.0, side * 5.0);
+    el.push(way(4, &[&[middle], &yard[..]].concat(), &json!({"railway": "rail", "service": "yard"})));
+    let second = line_nodes(&mut el, 6234, 3400.0, 3600.0, side * 6.0);
+    el.push(way(5, &[&[middle], &second[..], &[main[37]]].concat(), &rail()));
+    track(&mut el, 6, 6334, 3300.0, 3700.0, side * 10.0);
+    platform(&mut el, 70, 2950.0, 3150.0, -side * 2.0, -side * 4.0);
+    stop_area(&mut el, 80, &[70], "교행역");
     json!({"elements": el}).to_string()
 }
 
@@ -143,6 +170,15 @@ fn single_track_stations_are_passing_points_only_with_a_loop() {
     let halt = station(&report, "간이역");
     assert_eq!(statuses(halt), vec!["교행 불가 (교행선 없음)"], "{halt:#?}");
     assert!(halt.rows[0].template.starts_with("Standard Island"));
+}
+
+#[test]
+fn a_passing_loop_is_worked_both_ways_whichever_side_it_lies_on() {
+    for side in [1.0, -1.0] {
+        let report = analysis(&single_line_with_yard_loop(side));
+        let s = station(&report, "교행역");
+        assert_eq!(statuses(s), vec!["교행 가능"], "side {side}: {s:#?}");
+    }
 }
 
 #[test]

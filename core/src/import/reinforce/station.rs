@@ -123,6 +123,9 @@ struct Approach {
 struct Look<'a> {
     inputs: &'a Inputs<'a>,
     g: &'a Graph<'a>,
+    /// The tracks worked both ways but where OSM tags a running direction,
+    /// for passing on single track.
+    two_way: &'a Graph<'a>,
     stations: &'a [Station],
     index: usize,
     platforms: Vec<&'a Stretch>,
@@ -134,14 +137,14 @@ struct Look<'a> {
     next_gap: [f64; 2],
 }
 
-pub(super) fn analyse(inputs: &Inputs, g: &Graph, stations: &[Station], index: usize) -> StationAnalysis {
+pub(super) fn analyse(inputs: &Inputs, [g, two_way]: [&Graph; 2], stations: &[Station], index: usize) -> StationAnalysis {
     let platforms: Vec<&Stretch> = stations[index].members.iter().map(|&i| &inputs.stretches[i])
         .filter(|s| s.category == Category::Rail)
         .collect();
     let longest = platforms.iter().max_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start))).expect("a rail platform");
     let axis = inputs.net.routes[longest.route].geom.heading_at((longest.start + longest.end) / 2.0);
     let s = &inputs.extras.settings;
-    let mut look = Look { inputs, g, stations, index, platforms, axis, need: s.rail_platform_length_m + 2.0 * s.stop_margin_m, towards: Default::default(), next_gap: [f64::INFINITY; 2] };
+    let mut look = Look { inputs, g, two_way, stations, index, platforms, axis, need: s.rail_platform_length_m + 2.0 * s.stop_margin_m, towards: Default::default(), next_gap: [f64::INFINITY; 2] };
     let next = [1, -1].map(|side| look.next_along(side));
     look.next_gap = next.each_ref().map(|n| n.1);
     look.towards = next.map(|n| n.0);
@@ -338,17 +341,18 @@ impl Look<'_> {
         }
     }
 
-    /// Platforms of `through` trains can stop at heading to side `s`, with their way along the route.
-    fn stopping(&self, through: &[&Stretch], s: Option<i8>) -> Vec<(Stretch, i8)> {
+    /// Platforms of `through` trains running as `g` has them can stop at
+    /// heading to side `s`, with their way along the route.
+    fn stopping(&self, g: &Graph, through: &[&Stretch], s: Option<i8>) -> Vec<(Stretch, i8)> {
         through.iter().flat_map(|p| [1i8, -1].into_iter().filter_map(move |s2| {
             let dir = self.route_dir(p, s2);
-            (s.is_none_or(|s| s == s2) && self.g.allows(p.route, dir)).then_some(((*p).clone(), dir))
+            (s.is_none_or(|s| s == s2) && g.allows(p.route, dir)).then_some(((*p).clone(), dir))
         })).collect()
     }
 
     fn overtaking_row(&self, through: &[&Stretch], s: i8) -> DirectionRow {
         let toward = self.toward(s);
-        let candidates = self.stopping(through, Some(s));
+        let candidates = self.stopping(self.g, through, Some(s));
         let checks: Vec<(Stretch, i8, Check)> = candidates.into_iter().map(|(p, dir)| { let c = check(self.g, &p, dir, false); (p, dir, c) }).collect();
         let fits = |p: &Stretch, c: &Check| p.end - p.start >= self.length() - LENGTH_TOLERANCE && c.waiting >= self.need;
         let base = DirectionRow { toward: toward.clone(), waiting_m: waiting_on_loops(&checks), rule: "(2) 복선 통과식 역".into(), ..DirectionRow::default() };
@@ -396,7 +400,7 @@ impl Look<'_> {
     }
 
     fn passing_row(&self, through: &[&Stretch]) -> DirectionRow {
-        let checks: Vec<(Stretch, i8, Check)> = self.stopping(through, None).into_iter().map(|(p, dir)| { let c = check(self.g, &p, dir, true); (p, dir, c) }).collect();
+        let checks: Vec<(Stretch, i8, Check)> = self.stopping(self.two_way, through, None).into_iter().map(|(p, dir)| { let c = check(self.two_way, &p, dir, true); (p, dir, c) }).collect();
         let fits = |p: &Stretch, c: &Check| {
             let room = c.bypass.as_ref().map_or(0.0, |b| b.1);
             p.end - p.start >= self.length() - LENGTH_TOLERANCE && c.waiting >= self.need && room >= self.need
@@ -432,7 +436,7 @@ impl Look<'_> {
     fn border_row(&self, through: &[&Stretch], s: i8) -> DirectionRow {
         let toward = self.toward(s);
         let base = DirectionRow { toward: toward.clone(), rule: BORDER_RULE.into(), fast_path: BORDER_MEETING.into(), fast_stop: "-".into(), ..DirectionRow::default() };
-        let stops = self.stopping(through, Some(s));
+        let stops = self.stopping(self.g, through, Some(s));
         let full = stops.iter().find(|(p, _)| p.end - p.start >= self.length() - LENGTH_TOLERANCE);
         match (full, stops.is_empty()) {
             (Some((p, dir)), _) => self.kept(DirectionRow { status: STATUS_PASSING.into(), rb_stop: self.stop_text(p, *dir, &toward), ..base }),

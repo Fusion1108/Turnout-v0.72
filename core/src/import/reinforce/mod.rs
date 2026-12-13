@@ -51,12 +51,14 @@ pub(super) struct Inputs<'a> {
 
 pub(super) fn analyse(inputs: &Inputs) -> ReinforcementReport {
     let graph = Graph::new(inputs.net, &inputs.lines.dirs);
+    let tagged = inputs.lines.tagged_dirs(inputs.features);
+    let two_way = graph.with_dirs(&tagged);
     let stations: Vec<Station> = inputs.groups.iter().zip(inputs.members)
         .filter(|(_, m)| m.iter().any(|&i| inputs.stretches[i].category == Category::Rail))
         .map(|(g, m)| Station::new(g, m.clone()))
         .collect();
     let analysed: Vec<StationAnalysis> = (0..stations.len())
-        .map(|i| station::analyse(inputs, &graph, &stations, i))
+        .map(|i| station::analyse(inputs, [&graph, &two_way], &stations, i))
         .collect();
     let unmet = analysed.iter().flat_map(|s| s.rows.iter()
         .filter(|r| r.status.starts_with(STATUS_NO_OVERTAKING))

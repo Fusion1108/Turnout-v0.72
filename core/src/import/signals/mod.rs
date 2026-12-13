@@ -148,6 +148,13 @@ impl<'a> Lines<'a> {
         lines
     }
 
+    /// Running directions of each route from OSM tags alone, both where
+    /// untagged: how the tracks of a single-track station are worked, whatever
+    /// side of the main track a loop lies on.
+    pub fn tagged_dirs(&self, f: &Features) -> Vec<Vec<i8>> {
+        self.net.routes.iter().map(|route| preferred_direction(route, f).map_or_else(|| BOTH_DIRECTIONS.to_vec(), |dir| vec![dir])).collect()
+    }
+
     fn switches(&self, ri: usize) -> &[Switch] {
         self.switches.get(&ri).map_or(&[][..], Vec::as_slice)
     }

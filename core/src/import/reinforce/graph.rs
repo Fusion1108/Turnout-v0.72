@@ -106,6 +106,11 @@ impl<'a> Graph<'a> {
         Self { net, dirs, stops, places }
     }
 
+    /// The same tracks worked in the running directions `dirs`.
+    pub fn with_dirs(&self, dirs: &'a [Vec<i8>]) -> Self {
+        Self { net: self.net, dirs, stops: self.stops.clone(), places: self.places.clone() }
+    }
+
     fn len(&self, route: usize) -> f64 {
         self.net.routes[route].geom.len()
     }
