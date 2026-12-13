@@ -58,7 +58,10 @@ pub(super) fn build_stations(
     s: &StationImportSettings,
     floor_kind: i32,
 ) -> StationOutput {
-    let plans = merge_same_stations(group(stretches, idx.net, f, s), stretches, idx.net, s);
+    let plans: Vec<StationPlan> = merge_same_stations(group(stretches, idx.net, f, s), stretches, idx.net, s)
+        .into_iter()
+        .filter(|plan| plan.names.is_some() || !plan.stretches.iter().all(|&i| on_service_track(&stretches[i], idx.net, f)))
+        .collect();
     let mut out = StationOutput { groups: Vec::new(), buildings: Vec::new(), reports: Vec::new(), members: Vec::new() };
     for (pi, plan) in plans.iter().enumerate() {
         let id = STATION_ID_BASE + pi as i64 + 1;
@@ -240,18 +243,21 @@ fn merge_same_stations(plans: Vec<StationPlan>, stretches: &[Stretch], net: &Net
     let (named, unnamed): (Vec<_>, Vec<_>) = plans.into_iter().partition(|p| p.names.is_some());
     let mut out: Vec<StationPlan> = Vec::new();
     for plan in named {
-        let same = out.iter_mut().find(|o| {
-            (s.merge_categories || o.category == plan.category)
-                && same_station_name(o.names.as_ref(), plan.names.as_ref())
-                && nearest_gap(&o.stretches, &plan.stretches, stretches, net) <= s.station_merge_distance_m
-        });
-        match same {
-            Some(o) => {
-                if plan.stretches.len() > o.stretches.len() { o.names = plan.names; }
-                o.stretches.extend(plan.stretches);
-            }
-            None => out.push(plan),
-        }
+        // A plan can join several stations into one, e.g. the plain
+        // "Zoologischer Garten" between its S-Bahn and U-Bahn halves.
+        let mut same: Vec<usize> = out.iter().enumerate()
+            .filter(|(_, o)| {
+                (s.merge_categories || o.category == plan.category)
+                    && same_station_name(o.names.as_ref(), plan.names.as_ref())
+                    && nearest_gap(&o.stretches, &plan.stretches, stretches, net) <= s.station_merge_distance_m
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let Some(first) = same.first().copied() else { out.push(plan); continue };
+        // Later matches leave the list from the back, so `first` stays put.
+        let joined = same.drain(1..).rev().map(|i| out.remove(i)).fold(plan, join_plans);
+        let kept = out.remove(first);
+        out.insert(first, join_plans(kept, joined));
     }
     for plan in unnamed {
         let nearest = out.iter_mut()
@@ -267,18 +273,58 @@ fn merge_same_stations(plans: Vec<StationPlan>, stretches: &[Stretch], net: &Net
     out
 }
 
-/// Equal names, or one is the other with a leading word such as a city name.
+/// One station of both, named as the one with more platforms.
+fn join_plans(mut a: StationPlan, b: StationPlan) -> StationPlan {
+    if b.stretches.len() > a.stretches.len() { a.names = b.names; }
+    a.stretches.extend(b.stretches);
+    a
+}
+
+/// Names of one station: equal, or one is the other with a leading word such
+/// as a city name ("Frankfurt Hauptwache"), with a trailing qualifier in
+/// brackets ("Berlin Ostkreuz (Ostbahn)", "Hauptbahnhof (Tief)") or after a
+/// comma ("Berlin Friedrichstraße, Bahnhof"). Two names that only share what
+/// comes before a comma ("Berlin, Antonplatz" and "Berlin, Monbijouplatz")
+/// are different stations.
 fn same_station_name(a: Option<&Names>, b: Option<&Names>) -> bool {
     let (Some(a), Some(b)) = (a.and_then(Names::name), b.and_then(Names::name)) else { return false };
     let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    let (forms_a, forms_b) = (name_forms(&a), name_forms(&b));
+    forms_a.iter().any(|x| forms_b.iter().any(|y| related(x, y)))
+        || before_comma(&a).is_some_and(|c| forms_b.iter().any(|y| related(c, y)))
+        || before_comma(&b).is_some_and(|c| forms_a.iter().any(|x| related(x, c)))
+}
+
+/// A name with and without its trailing qualifier in brackets.
+fn name_forms(name: &str) -> Vec<&str> {
+    let bare = name.strip_suffix(')').and_then(|n| n.rfind(" (").map(|i| &name[..i]));
+    std::iter::once(name).chain(bare).collect()
+}
+
+fn before_comma(name: &str) -> Option<&str> {
+    name.rfind(", ").map(|i| &name[..i])
+}
+
+/// Equal, or one is the other with leading words.
+fn related(a: &str, b: &str) -> bool {
     a == b || a.ends_with(&format!(" {b}")) || b.ends_with(&format!(" {a}"))
 }
 
-/// Smallest distance (m) between the midpoints of two sets of stretches.
+/// Smallest distance (m) between the ends and midpoints of two sets of
+/// stretches, so a long platform is near a station it reaches with one end.
 fn nearest_gap(a: &[usize], b: &[usize], stretches: &[Stretch], net: &Network) -> f64 {
     a.iter().flat_map(|&i| b.iter().map(move |&j| (i, j)))
-        .map(|(i, j)| dist(stretch_mid(&stretches[i], net), stretch_mid(&stretches[j], net)) * net.routes[stretches[i].route].geom.scale)
+        .flat_map(|(i, j)| {
+            let scale = net.routes[stretches[i].route].geom.scale;
+            let near = stretch_points(&stretches[j], net);
+            stretch_points(&stretches[i], net).into_iter().flat_map(move |p| near.map(|q| dist(p, q) * scale))
+        })
         .fold(f64::MAX, f64::min)
+}
+
+fn stretch_points(st: &Stretch, net: &Network) -> [(f64, f64); 3] {
+    let geom = &net.routes[st.route].geom;
+    [geom.point_at(st.start), stretch_mid(st, net), geom.point_at(st.end)]
 }
 
 fn stop_area_index(f: &Features) -> HashMap<ElementRef, usize> {
@@ -304,13 +350,25 @@ fn source_names(source: Source, f: &Features) -> Option<&Names> {
     names.name().is_some().then_some(names)
 }
 
+/// Whether the middle of `st` is on a yard, siding or spur. An unnamed
+/// platform there, away from any station, is not one passengers use (e.g. a
+/// museum's or a works' loading platform).
+fn on_service_track(st: &Stretch, net: &Network, f: &Features) -> bool {
+    let route = &net.routes[st.route];
+    let i = route.geom.cum.partition_point(|&c| c <= (st.start + st.end) / 2.0).saturating_sub(1);
+    let (Some(&a), Some(&b)) = (route.nodes.get(i), route.nodes.get(i + 1)) else { return false };
+    f.service_edges.contains(&(a, b)) || f.service_edges.contains(&(b, a))
+}
+
 fn stretch_mid(st: &Stretch, net: &Network) -> (f64, f64) {
     net.routes[st.route].geom.point_at((st.start + st.end) / 2.0)
 }
 
 /// Station name tags for a stretch: the nearest named station of its mode
 /// within reach, on its level when one is (a station node's `level` can be a
-/// floor of its building), else the platform's or stop's own name.
+/// floor of its building), else the platform's or stop's own name, else the
+/// nearest named stop of its mode within reach (a platform added at the end of
+/// a long station can lie farther from the station node than its stops do).
 fn resolve_names(st: &Stretch, net: &Network, f: &Features, s: &StationImportSettings) -> Option<Names> {
     let at = stretch_mid(st, net);
     let scale = net.routes[st.route].geom.scale;
@@ -324,8 +382,17 @@ fn resolve_names(st: &Stretch, net: &Network, f: &Features, s: &StationImportSet
     let own = source_names(st.source, f);
     match nearest {
         Some(names) => Some(fill_names(names, own)),
-        None => own.cloned(),
+        None => own.cloned().or_else(|| nearest_stop_names(at, scale, st.category, f, s.station_merge_distance_m)),
     }
+}
+
+fn nearest_stop_names(at: (f64, f64), scale: f64, category: Category, f: &Features, reach: f64) -> Option<Names> {
+    f.stops.iter()
+        .filter(|p| p.modes.allows(category) && p.names.name().is_some())
+        .map(|p| (dist(p.pos, at) * scale, p))
+        .filter(|(d, _)| *d <= reach)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, p)| p.names.clone())
 }
 
 /// `names` with the tags it lacks (such as `name:en`) taken from `other`, when
@@ -420,5 +487,23 @@ mod tests {
         assert_eq!(format_name(&filled, "{name} ({name:en})"), "Hauptbahnhof (Central Station)");
         let other = names(&[("name", "Hauptwache"), ("name:en", "Main Guard")]);
         assert_eq!(format_name(&fill_names(area, Some(&other)), "{name} ({name:en})"), "Hauptbahnhof");
+    }
+
+    fn same(a: &str, b: &str) -> bool {
+        same_station_name(Some(&names(&[("name", a)])), Some(&names(&[("name", b)])))
+    }
+
+    #[test]
+    fn name_variants_of_one_station_match() {
+        assert!(same("Berlin Friedrichstraße, Bahnhof", "Berlin Friedrichstraße"));
+        assert!(same("Kongens Nytorv (M1+M2)", "Kongens Nytorv (M3)"));
+        assert!(same("S Gesundbrunnen", "Gesundbrunnen"));
+        assert!(same("Laeva (ajutine)", "Laeva"));
+    }
+
+    #[test]
+    fn names_sharing_only_a_town_do_not_match() {
+        assert!(!same("Berlin, Antonplatz", "Berlin, Monbijouplatz"));
+        assert!(!same("Hauptwache", "Konstablerwache"));
     }
 }

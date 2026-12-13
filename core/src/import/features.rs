@@ -164,7 +164,12 @@ pub(super) struct Features {
     pub preferred_edges: HashSet<(u64, u64)>,
     /// Node pairs, as the way runs, of track tagged to be worked both ways.
     pub two_way_edges: HashSet<(u64, u64)>,
+    /// Node pairs, as the way runs, of yards, sidings and spurs.
+    pub service_edges: HashSet<(u64, u64)>,
 }
+
+/// `service` values of track off the running lines.
+const SERVICE_TRACK: &[&str] = &["yard", "siding", "spur"];
 
 /// Railway values that describe track; anything else on a way is not a track.
 const NON_TRACK_RAILWAY: &[&str] = &["platform", "platform_edge", "station", "halt", "stop", "tram_stop"];
@@ -213,7 +218,13 @@ fn parse_length(value: Option<&str>) -> Option<f64> {
 fn is_platform_tags(tags: &serde_json::Value) -> bool {
     let railway = tag(tags, "railway") == Some("platform");
     let pt = tag(tags, "public_transport") == Some("platform") || tag(tags, "highway") == Some("platform");
-    railway || (pt && Modes::from_tags(tags).is_rail())
+    (railway || (pt && Modes::from_tags(tags).is_rail())) && !closed_to_public(tags)
+}
+
+/// A platform passengers may not use: a closed station's, a service stop's or
+/// one on a construction site (`access=no` or `private`).
+fn closed_to_public(tags: &serde_json::Value) -> bool {
+    matches!(tag(tags, "access"), Some("no" | "private"))
 }
 
 struct Raw<'a> {
@@ -316,6 +327,9 @@ fn collect_track_ways(raw: &Raw<'_>, railway_types: &[String], f: &mut Features)
             track_nodes.insert(n);
         }
         record_direction(f, &nids, tag(tags, "railway:preferred_direction"));
+        if tag(tags, "service").is_some_and(|s| SERVICE_TRACK.contains(&s)) {
+            f.service_edges.extend(nids.windows(2).map(|pair| (pair[0], pair[1])));
+        }
         record_signals(f, raw, &nids);
     }
     track_nodes
@@ -367,7 +381,7 @@ fn add_node_feature(f: &mut Features, id: u64, pos: (f64, f64), tags: &serde_jso
     let is_stop = pt == Some("stop_position") && (on_track || modes.is_rail())
         || matches!(railway, Some("tram_stop" | "stop"))
         || (matches!(railway, Some("halt" | "station")) && on_track)
-        || (pt == Some("platform") && modes.is_rail());
+        || (pt == Some("platform") && modes.is_rail() && !closed_to_public(tags));
     if is_stop {
         f.stops.push(StopPoint {
             element: ('n', id),

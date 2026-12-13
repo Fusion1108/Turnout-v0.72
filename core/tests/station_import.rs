@@ -416,18 +416,58 @@ fn single_track_is_signalled_only_at_passing_points() {
     }
 }
 
-#[test]
-fn a_station_node_on_another_floor_still_names_its_platform() {
+/// A 2 km line with a 200 m platform polygon from x = 900 beside it, tagged
+/// with `extra`.
+fn line_with_platform(extra: &[(&str, &str)]) -> Vec<Value> {
     let mut el = Vec::new();
     let ids: Vec<u64> = (0..=20u64).map(|i| 1000 + i).collect();
     el.extend(ids.iter().map(|&i| node(i, (i - 1000) as f64 * 100.0, 0.0, &json!({}))));
     el.push(way(1, &ids, &json!({"railway": "rail", "maxspeed": "120"})));
     let corners = [(900.0, -4.0), (1100.0, -4.0), (1100.0, -2.0), (900.0, -2.0)];
     el.extend(corners.iter().enumerate().map(|(i, &(x, y))| node(3000 + i as u64, x, y, &json!({}))));
-    el.push(way(10, &[3000, 3001, 3002, 3003, 3000], &json!({"railway": "platform", "public_transport": "platform", "train": "yes"})));
+    let tags = [("railway", "platform"), ("public_transport", "platform"), ("train", "yes")].iter().chain(extra)
+        .map(|&(k, v)| (k.to_owned(), Value::from(v)))
+        .collect();
+    el.push(way(10, &[3000, 3001, 3002, 3003, 3000], &Value::Object(tags)));
+    el
+}
+
+fn station_names(clip: &Clip) -> Vec<&str> {
+    clip.station_groups.iter().map(|s| s.name.as_str()).collect()
+}
+
+#[test]
+fn a_station_node_on_another_floor_still_names_its_platform() {
+    let mut el = line_with_platform(&[]);
     el.push(node(4000, 1000.0, -40.0, &json!({"railway": "station", "public_transport": "station", "train": "yes", "name": "이층역", "level": "1"})));
     let (_, clip) = import(&json!({"elements": el}).to_string(), &full());
-    assert!(clip.station_groups.iter().any(|s| s.name == "이층역"), "{:?}", clip.station_groups.iter().map(|s| &s.name).collect::<Vec<_>>());
+    assert!(station_names(&clip).contains(&"이층역"), "{:?}", station_names(&clip));
+}
+
+#[test]
+fn a_platform_closed_to_the_public_is_not_a_station() {
+    let el = line_with_platform(&[("access", "no")]);
+    let (_, clip) = import(&json!({"elements": el}).to_string(), &full());
+    assert!(clip.station_groups.is_empty(), "{:?}", station_names(&clip));
+}
+
+#[test]
+fn an_unnamed_platform_far_down_a_long_station_joins_it_by_its_stop_name() {
+    let mut el = line_with_platform(&[]);
+    el.push(node(4000, 1000.0, -40.0, &json!({"railway": "station", "public_transport": "station", "train": "yes", "name": "길쭉역"})));
+    // A second track 20 m north with an unnamed platform from x = 1150 to
+    // 1550: its middle is 350 m from the first platform's, 400 m from the
+    // station node, and its stop position carries the station's name.
+    let ids: Vec<u64> = (0..=20u64).map(|i| 5000 + i).collect();
+    el.extend(ids.iter().map(|&i| node(i, (i - 5000) as f64 * 100.0, 20.0, &json!({}))));
+    el.push(node(5100, 1300.0, 20.0, &json!({"railway": "stop", "public_transport": "stop_position", "train": "yes", "name": "길쭉역"})));
+    let track: Vec<u64> = ids[..=13].iter().copied().chain([5100]).chain(ids[14..].iter().copied()).collect();
+    el.push(way(2, &track, &json!({"railway": "rail", "maxspeed": "120"})));
+    let corners = [(1150.0, 22.0), (1550.0, 22.0), (1550.0, 24.0), (1150.0, 24.0)];
+    el.extend(corners.iter().enumerate().map(|(i, &(x, y))| node(6000 + i as u64, x, y, &json!({}))));
+    el.push(way(11, &[6000, 6001, 6002, 6003, 6000], &json!({"railway": "platform", "public_transport": "platform", "train": "yes"})));
+    let (_, clip) = import(&json!({"elements": el}).to_string(), &full());
+    assert_eq!(station_names(&clip), ["길쭉역"]);
 }
 
 /// A 6 km line, double from x = 100 to where its north track joins it at
