@@ -249,13 +249,24 @@ impl<'a> Look<'a> {
     }
 
     fn end(&self, p: &Stretch, s: i8, beyond: f64) -> End {
-        let (reached, ended) = self.g.straight_ahead(platform_end(p, self.route_dir(p, s), true), beyond);
-        let inside = self.inside(point(self.inputs.net, reached));
-        match (ended, inside) {
-            (true, true) => End::Dead,
-            (true, false) => End::Boundary,
-            (false, _) => End::Open(reached),
+        let start = platform_end(p, self.route_dir(p, s), true);
+        let (reached, ended) = self.g.straight_ahead(start, beyond);
+        if !ended {
+            return End::Open(reached);
         }
+        if !self.inside(point(self.inputs.net, reached)) {
+            return End::Boundary;
+        }
+        self.way_out(start, beyond).map_or(End::Dead, End::Open)
+    }
+
+    /// Where a way on from `start` other than straight ahead is `beyond`
+    /// metres on, if one runs that far: a switch short of a buffer stop
+    /// that leads out to the line.
+    fn way_out(&self, start: Pos, beyond: f64) -> Option<Pos> {
+        let found = self.g.search(&[start], 1, beyond, None);
+        found.legs.iter().find(|l| l.start + (l.to - l.from).abs() >= beyond)
+            .map(|l| Pos { route: l.route, d: l.from + f64::from(l.dir) * (beyond - l.start), dir: l.dir })
     }
 
     /// The point lies inside the selected area, clear of its edge.
@@ -664,7 +675,7 @@ impl<'a> Look<'a> {
             st.members.iter().map(|&i| &self.inputs.stretches[i])
                 .filter(move |pl| pl.route == l.route && hi >= pl.start && lo <= pl.end)
                 .map(move |pl| {
-                    let entry = if l.to >= l.from { l.from.max(pl.start) } else { l.from.min(pl.end) };
+                    let entry = if l.dir > 0 { l.from.max(pl.start) } else { l.from.min(pl.end) };
                     (l.start + (entry - l.from).abs(), j)
                 })
         }).min_by(|a, b| a.0.total_cmp(&b.0))

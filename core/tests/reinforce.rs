@@ -219,6 +219,28 @@ fn a_bay_taking_only_lines_the_through_platforms_take_needs_no_more_tracks() {
     assert_eq!(stub.terminus, Some((0, 0, 1)), "{mixed:#?}");
 }
 
+/// `double_line_with_bay` with the bay's platform given by a stop 100 m
+/// past the switch instead: its default length runs back to the switch.
+fn double_line_with_bay_stop_by_its_switch() -> String {
+    let mut doc: Value = serde_json::from_str(&double_line_with_bay()).expect("fixture json");
+    let el = doc["elements"].as_array_mut().expect("elements");
+    el.retain(|e| !(e["type"] == "way" && e["id"] == 53));
+    let stop = el.iter_mut().find(|e| e["type"] == "node" && e["id"] == 7041).expect("first bay node");
+    stop["tags"] = json!({"railway": "stop", "public_transport": "stop_position", "train": "yes", "name": "통과역"});
+    let area = el.iter_mut().find(|e| e["id"] == 61 && e["type"] == "relation").expect("stop area of 통과역");
+    area["members"] = json!([{"type": "way", "ref": 52, "role": "platform"}, {"type": "node", "ref": 7041, "role": "stop"}]);
+    doc.to_string()
+}
+
+#[test]
+fn a_bay_platform_starting_at_its_switch_is_open_there() {
+    let report = analysis(&double_line_with_bay_stop_by_its_switch());
+    let mixed = station(&report, "통과역");
+    assert_eq!(mixed.shape, "혼합형", "{mixed:#?}");
+    let stub = mixed.rows.iter().find(|r| r.rule.starts_with("(5)")).unwrap_or_else(|| panic!("a stub-end row: {mixed:#?}"));
+    assert_eq!(stub.terminus, Some((0, 0, 1)), "{mixed:#?}");
+}
+
 #[test]
 fn a_platform_on_the_only_track_has_no_waiting_room() {
     let report = analysis(&double_line());

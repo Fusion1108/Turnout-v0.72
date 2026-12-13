@@ -92,8 +92,7 @@ pub(super) fn middle(legs: &[Leg]) -> Option<Pos> {
     legs.iter().find_map(|l| {
         let span = (l.to - l.from).abs();
         if span < left { left -= span; return None; }
-        let dir = if l.to >= l.from { 1 } else { -1 };
-        Some(Pos { route: l.route, d: l.from + f64::from(dir) * left, dir })
+        Some(Pos { route: l.route, d: l.from + f64::from(l.dir) * left, dir: l.dir })
     })
 }
 

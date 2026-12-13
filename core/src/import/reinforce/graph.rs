@@ -30,6 +30,9 @@ pub(super) struct Leg {
     pub route: usize,
     pub from: f64,
     pub to: f64,
+    /// The way along the route the leg runs, which a leg of no length
+    /// cannot show by `from` and `to`.
+    pub dir: i8,
     /// Distance travelled before the leg.
     pub start: f64,
     /// The leg before this one, as an index into the search's legs.
@@ -177,7 +180,7 @@ impl<'a> Graph<'a> {
             let leg = found.legs[li];
             let dist = leg.start + (leg.to - leg.from).abs();
             let Some(v) = self.vertex_at(leg.route, leg.to) else { continue };
-            let dir = if leg.to >= leg.from { 1 } else { -1 };
+            let dir = leg.dir;
             if !seen.insert((v, leg.route, dir)) { continue; }
             let heading = self.heading(Pos { route: leg.route, d: leg.to, dir });
             found.hits.push(Hit { vertex: v, dist, heading, leg: li });
@@ -195,7 +198,7 @@ impl<'a> Graph<'a> {
         let to = self.next_stop(p).map_or(if p.dir > 0 { self.len(p.route) } else { 0.0 }, |s| s.0);
         let (lo, hi) = (p.d.min(to), p.d.max(to));
         if blocked.is_some_and(|b| b.route == p.route && lo < b.to && hi > b.from) { return None; }
-        Some(Leg { route: p.route, from: p.d, to, start, parent })
+        Some(Leg { route: p.route, from: p.d, to, dir: p.dir, start, parent })
     }
 
     fn vertex_at(&self, route: usize, d: f64) -> Option<usize> {
@@ -208,10 +211,12 @@ impl<'a> Graph<'a> {
     pub fn straight_ahead(&self, mut p: Pos, dist: f64) -> (Pos, bool) {
         let mut left = dist;
         loop {
-            let (to, v) = match self.next_stop(p) {
-                Some((d, v)) => (d, Some(v)),
-                None => (if p.dir > 0 { self.len(p.route) } else { 0.0 }, None),
-            };
+            // A route's own end may be a vertex `next_stop` passes over when
+            // `p` already stands on it.
+            let (to, v) = self.next_stop(p).map_or_else(|| {
+                let end = if p.dir > 0 { self.len(p.route) } else { 0.0 };
+                (end, self.vertex_at(p.route, end))
+            }, |(d, v)| (d, Some(v)));
             let span = (to - p.d).abs();
             if span >= left {
                 return (Pos { d: p.d + f64::from(p.dir) * left, ..p }, false);
