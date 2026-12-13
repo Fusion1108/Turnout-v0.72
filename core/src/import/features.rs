@@ -15,6 +15,8 @@ pub(super) struct NodeAttrs {
     pub category: Category,
     pub vertical: Vertical,
     pub track_ref: Option<String>,
+    /// The way is part of the main-line network (`usage=main|branch`).
+    pub main_network: bool,
 }
 
 /// An OSM element reference used by `stop_area` membership.
@@ -50,6 +52,11 @@ pub(super) struct Modes {
     /// Categories tagged `=no` (e.g. an S-Bahn platform's `subway=no`).
     not: Vec<Category>,
 }
+
+/// `usage` values of ways in the main-line network, whatever their
+/// `railway` type: an S-Bahn mapped as `light_rail` on its own main-line
+/// tracks has them too.
+const MAIN_NETWORK_USAGE: [&str; 2] = ["main", "branch"];
 
 /// Mode keys and the categories they stand for.
 pub(super) const MODE_KEYS: [(&str, &[Category]); 5] = [
@@ -321,6 +328,7 @@ fn collect_track_ways(raw: &Raw<'_>, railway_types: &[String], f: &mut Features)
             category: Category::from_tags(tags, parse_maxspeed_tag(tags)),
             vertical: vertical_of(tags),
             track_ref: tag(tags, "railway:track_ref").map(str::to_string),
+            main_network: tag(tags, "usage").is_some_and(|u| MAIN_NETWORK_USAGE.contains(&u)),
         };
         for &n in &nids {
             f.node_attrs.entry(n).or_insert_with(|| attrs.clone());

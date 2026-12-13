@@ -5,13 +5,13 @@
 use crate::types::StationGroup;
 
 use super::super::catalog::Category;
-use super::super::network::Network;
+use super::super::network::{Network, PointAttrs};
 use super::super::platforms::Stretch;
 use super::super::signals::{direction_conflict, local_directions};
 use super::graph::{dot, Graph, Leg, Pos};
 use super::passing::{check, middle, platform_end, point, Check};
 use super::report::{DirectionRow, StationAnalysis};
-use super::{ground_gap, inside, lat_lon, Inputs, STATUS_NO_LOOP, STATUS_NO_OVERTAKING, STATUS_OVERTAKING, STATUS_PASSING, UNNAMED};
+use super::{ground_gap, inside, lat_lon, on_main_line, Inputs, STATUS_NO_LOOP, STATUS_NO_OVERTAKING, STATUS_OVERTAKING, STATUS_PASSING, UNNAMED};
 
 pub(super) const SECTION_DOUBLE: &str = "복선";
 pub(super) const SECTION_SINGLE: &str = "단선";
@@ -152,6 +152,10 @@ struct Look<'a> {
     index: usize,
     platforms: Vec<&'a Stretch>,
     axis: (f64, f64),
+    /// The kind of track the station's platforms are on.
+    category: Category,
+    /// A full train at the station's kind of platform.
+    length: f64,
     need: f64,
     /// The next station along the tracks on side +1 and -1.
     towards: [String; 2],
@@ -163,12 +167,13 @@ struct Look<'a> {
 /// single-track station that wants a passing loop.
 pub(super) fn analyse<'a>(inputs: &'a Inputs<'a>, [g, two_way]: [&'a Graph<'a>; 2], stations: &'a [Station], index: usize) -> (StationAnalysis, Vec<Want<'a>>) {
     let platforms: Vec<&Stretch> = stations[index].members.iter().map(|&i| &inputs.stretches[i])
-        .filter(|s| s.category == Category::Rail)
+        .filter(|s| on_main_line(inputs.net, s))
         .collect();
     let longest = platforms.iter().max_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start))).expect("a rail platform");
     let axis = inputs.net.routes[longest.route].geom.heading_at((longest.start + longest.end) / 2.0);
     let s = &inputs.extras.settings;
-    let mut look = Look { inputs, g, two_way, stations, index, platforms, axis, need: s.rail_platform_length_m + 2.0 * s.stop_margin_m, towards: Default::default(), next_gap: [f64::INFINITY; 2] };
+    let (category, length) = (longest.category, s.platform_length(longest.category));
+    let mut look = Look { inputs, g, two_way, stations, index, platforms, axis, category, length, need: length + 2.0 * s.stop_margin_m, towards: Default::default(), next_gap: [f64::INFINITY; 2] };
     let next = [1, -1].map(|side| look.next_along(side));
     look.next_gap = next.each_ref().map(|n| n.1);
     look.towards = next.map(|n| n.0);
@@ -322,7 +327,7 @@ impl<'a> Look<'a> {
             let route = &net.routes[oi];
             let proj = route.geom.project_seg(p0, seg);
             let along = dot(route.geom.heading_at(proj.along), heading);
-            let fits = proj.offset <= PROBE_HALF_WIDTH && along.abs() >= ALIGNED_COS && route.attrs_at(proj.along).category == Category::Rail;
+            let fits = proj.offset <= PROBE_HALF_WIDTH && along.abs() >= ALIGNED_COS && self.same_kind(route.attrs_at(proj.along));
             fits.then(|| {
                 let sign = if along > 0.0 { 1 } else { -1 };
                 let (outward, inward) = self.running(oi, proj.along, sign);
@@ -392,7 +397,7 @@ impl<'a> Look<'a> {
         let toward = self.toward(s);
         let candidates = self.stopping(self.g, through, Some(s));
         let checks: Vec<(Stretch, i8, Check)> = candidates.into_iter().map(|(p, dir)| { let c = check(self.g, &p, dir, false); (p, dir, c) }).collect();
-        let fits = |p: &Stretch, c: &Check| p.end - p.start >= self.length() - LENGTH_TOLERANCE && c.waiting >= self.need;
+        let fits = |p: &Stretch, c: &Check| p.end - p.start >= self.length - LENGTH_TOLERANCE && c.waiting >= self.need;
         let base = DirectionRow { toward: toward.clone(), waiting_m: waiting_on_loops(&checks), rule: "(2) 복선 통과식 역".into(), ..DirectionRow::default() };
         if let Some((p, dir, c)) = checks.iter().find(|(p, _, c)| c.bypass.is_some() && fits(p, c)) {
             let legs = &c.bypass.as_ref().expect("checked").0;
@@ -449,7 +454,7 @@ impl<'a> Look<'a> {
         let checks: Vec<(Stretch, i8, Check)> = self.stopping(self.two_way, through, None).into_iter().map(|(p, dir)| { let c = check(self.two_way, &p, dir, true); (p, dir, c) }).collect();
         let fits = |p: &Stretch, c: &Check| {
             let room = c.bypass.as_ref().map_or(0.0, |b| b.1);
-            p.end - p.start >= self.length() - LENGTH_TOLERANCE && c.waiting >= self.need && room >= self.need
+            p.end - p.start >= self.length - LENGTH_TOLERANCE && c.waiting >= self.need && room >= self.need
         };
         let base = DirectionRow { toward: "양방향".into(), rule: "(4) 단선 구간의 역".into(), ..DirectionRow::default() };
         if let Some((p, dir, c)) = checks.iter().find(|(p, _, c)| c.bypass.is_some() && fits(p, c)) {
@@ -483,7 +488,7 @@ impl<'a> Look<'a> {
         let toward = self.toward(s);
         let base = DirectionRow { toward: toward.clone(), rule: BORDER_RULE.into(), fast_path: BORDER_MEETING.into(), fast_stop: "-".into(), ..DirectionRow::default() };
         let stops = self.stopping(self.g, through, Some(s));
-        let full = stops.iter().find(|(p, _)| p.end - p.start >= self.length() - LENGTH_TOLERANCE);
+        let full = stops.iter().find(|(p, _)| p.end - p.start >= self.length - LENGTH_TOLERANCE);
         match (full, stops.is_empty()) {
             (Some((p, dir)), _) => self.kept(DirectionRow { status: STATUS_PASSING.into(), rb_stop: self.stop_text(p, *dir, &toward), ..base }),
             (None, false) => self.too_short(DirectionRow { status: "교행 불가 (유효 길이 부족)".into(), ..base }),
@@ -731,8 +736,10 @@ impl<'a> Look<'a> {
             .map(|_| "OSM 진행 방향(railway:preferred_direction)이 통행 방향 설정과 다름 — 지금 신호는 OSM 방향을 따름".into())
     }
 
-    fn length(&self) -> f64 {
-        self.inputs.extras.settings.rail_platform_length_m
+    /// A main-line track of the station's own kind: an S-Bahn's tracks do
+    /// not count as more tracks of the main line beside it, nor the reverse.
+    fn same_kind(&self, attrs: &PointAttrs) -> bool {
+        attrs.category == self.category && attrs.is_main_line()
     }
 }
 

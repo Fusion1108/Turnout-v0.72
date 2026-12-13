@@ -26,6 +26,16 @@ pub(super) struct PointAttrs {
     pub category: Category,
     pub vertical: Vertical,
     pub track_ref: Option<String>,
+    pub main_network: bool,
+}
+
+impl PointAttrs {
+    /// Ordinary rail, or a metro-type track (an S-Bahn mapped as
+    /// `light_rail`) in the main-line network: where trains work as on a
+    /// main line, and a station may get passing tracks.
+    pub fn is_main_line(&self) -> bool {
+        self.category == Category::Rail || (self.category == Category::Metro && self.main_network)
+    }
 }
 
 pub(super) struct RouteInfo {
@@ -100,7 +110,7 @@ impl Network {
 
 fn inherit_attrs(nodes: &[u64], node_attrs: &HashMap<u64, NodeAttrs>) -> Vec<PointAttrs> {
     let first = nodes.iter().find_map(|n| node_attrs.get(n)).map_or(
-        PointAttrs { category: Category::Rail, vertical: Vertical::default(), track_ref: None },
+        PointAttrs { category: Category::Rail, vertical: Vertical::default(), track_ref: None, main_network: false },
         to_point,
     );
     let mut last = first;
@@ -111,7 +121,7 @@ fn inherit_attrs(nodes: &[u64], node_attrs: &HashMap<u64, NodeAttrs>) -> Vec<Poi
 }
 
 fn to_point(a: &NodeAttrs) -> PointAttrs {
-    PointAttrs { category: a.category, vertical: a.vertical, track_ref: a.track_ref.clone() }
+    PointAttrs { category: a.category, vertical: a.vertical, track_ref: a.track_ref.clone(), main_network: a.main_network }
 }
 
 fn knot_distances(geom: &RouteGeom, simp: &[(usize, f64, f64)]) -> Vec<f64> {

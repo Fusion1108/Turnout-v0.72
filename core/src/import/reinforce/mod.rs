@@ -25,7 +25,6 @@ use std::hash::{Hash, Hasher};
 use crate::geo::mercator_to_latlon;
 use crate::types::StationGroup;
 
-use super::catalog::Category;
 use super::features::Features;
 use super::geometry::dist;
 use super::network::Network;
@@ -73,7 +72,7 @@ pub(super) fn analyse(inputs: &Inputs) -> (ReinforcementReport, Plans) {
     let tagged = inputs.lines.tagged_dirs(inputs.features);
     let two_way = graph.with_dirs(&tagged);
     let stations: Vec<Station> = inputs.groups.iter().zip(inputs.members)
-        .filter(|(_, m)| m.iter().any(|&i| inputs.stretches[i].category == Category::Rail))
+        .filter(|(_, m)| m.iter().any(|&i| on_main_line(inputs.net, &inputs.stretches[i])))
         .map(|(g, m)| Station::new(g, m.clone()))
         .collect();
     let (analysed, wanted): (Vec<StationAnalysis>, Vec<_>) = (0..stations.len())
@@ -180,7 +179,7 @@ fn siding_stop<'a>(inputs: &'a Inputs, station: &'a Station, want: &'a Want) -> 
         toward,
         stop,
         dir: *dir,
-        platforms: station.members.iter().map(|&i| &inputs.stretches[i]).filter(|p| p.category == Category::Rail).collect(),
+        platforms: station.members.iter().map(|&i| &inputs.stretches[i]).filter(|p| on_main_line(inputs.net, p)).collect(),
     })
 }
 
@@ -194,6 +193,7 @@ fn basis(inputs: &Inputs) -> Vec<(String, String)> {
         ("입력 데이터", inputs.digest.to_string()),
         ("분석 영역", area),
         ("기준 길이 L (일반철도 승강장)", format!("{:.0} m", s.rail_platform_length_m)),
+        ("기준 길이 L (간선망 경전철·S반 승강장)", format!("{:.0} m", s.metro_platform_length_m)),
         ("앞뒤 정차 여유", format!("각 {:.0} m", s.stop_margin_m)),
         ("두단식 방면당 승강장 선로", format!("{}선 (최소 시설 기준, 수용량 계산 아님)", s.tracks_per_direction)),
         ("가까운 역 사이 연속 4선화", joined),
@@ -214,7 +214,7 @@ fn bottlenecks(inputs: &Inputs, stations: &[Station], analysed: &[StationAnalysi
         .collect();
     inputs.net.routes.iter().enumerate()
         .filter(|(ri, r)| inputs.lines.dirs[*ri].len() == 2 && r.geom.len() >= MIN_BOTTLENECK_LINE
-            && r.attrs_at(r.geom.len() / 2.0).category == Category::Rail)
+            && r.attrs_at(r.geom.len() / 2.0).is_main_line())
         .filter_map(|(_, route)| {
             let mut on: Vec<(f64, usize)> = passing.iter().filter_map(|&i| {
                 let p = route.geom.project_range(stations[i].centre, 0, route.geom.pts.len())?;
@@ -238,6 +238,11 @@ pub(super) fn digest(json: &str) -> String {
 }
 
 /// `(lat, lon)` of a Mercator point.
+/// Platform `p` lies on a main-line track, where the analysis looks.
+fn on_main_line(net: &Network, p: &Stretch) -> bool {
+    net.routes[p.route].attrs_at((p.start + p.end) / 2.0).is_main_line()
+}
+
 fn lat_lon(p: (f64, f64)) -> (f64, f64) {
     mercator_to_latlon(p.0, p.1)
 }

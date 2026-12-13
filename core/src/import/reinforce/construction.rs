@@ -12,7 +12,6 @@
 //! a bridge, the new track gets a bridge of its own beside it. A plan is
 //! refused, with the reason, where other tracks or platforms leave no room.
 
-use super::super::catalog::Category;
 use super::super::features::Features;
 use super::super::geometry::{bbox, dist, point_in_ring, point_polyline_dist, RouteGeom};
 use super::super::network::{Network, PointAttrs, RouteInfo};
@@ -270,22 +269,30 @@ struct Beside {
 
 impl Place<'_> {
     /// Where trains stop: the stretch (m along the main track) as long as
-    /// the stopping place, at least a full train with its margins.
-    fn stopping(&self, s: &super::super::settings::StationImportSettings) -> (f64, f64) {
+    /// the stopping place, at least a full `train` with its `margin`s.
+    fn stopping(&self, train: f64, margin: f64) -> (f64, f64) {
         let (start, end) = self.extent;
         let middle = (start + end) / 2.0;
-        let half = ((end - start) / 2.0).max(s.rail_platform_length_m / 2.0 + s.stop_margin_m);
+        let half = ((end - start) / 2.0).max(train / 2.0 + margin);
         (middle - half, middle + half)
     }
 }
 
 impl Site<'_> {
+    /// The platform length of the main track's kind: a full train.
+    fn train(&self) -> f64 {
+        let main = &self.inputs.net.routes[self.main];
+        let at = self.places.first().map_or(0.0, |p| (p.extent.0 + p.extent.1) / 2.0);
+        self.inputs.extras.settings.platform_length(main.attrs_at(at).category)
+    }
+
     /// The new track `how` beside the main track, if there is room.
     fn plan(&self, how: Beside) -> Result<Plan, String> {
         let main = &self.inputs.net.routes[self.main];
         let geom = &main.geom;
         let s = &self.inputs.extras.settings;
-        let (start, end) = self.places.iter().map(|p| p.stopping(s))
+        let train = self.train();
+        let (start, end) = self.places.iter().map(|p| p.stopping(train, s.stop_margin_m))
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (c, d)| (a.min(c), b.max(d)));
         let run = transition(how.offset);
         let switches = [
@@ -303,7 +310,7 @@ impl Site<'_> {
         if !along(s0, s1).all(|d| buildable(main, d)) {
             return Err(UNDERGROUND.into());
         }
-        let length = s.rail_platform_length_m / 2.0;
+        let length = train / 2.0;
         let middles: Vec<Option<f64>> = self.places.iter().map(|p| p.new_platform.then_some((p.extent.0 + p.extent.1) / 2.0)).collect();
         if middles.iter().flatten().any(|&m| along(m - length, m + length).any(|d| bridge(main, d).is_some())) {
             return Err(PLATFORM_RAISED.into());
@@ -480,14 +487,14 @@ fn bends(geom: &RouteGeom, k: usize) -> bool {
 
 fn at_ground(route: &RouteInfo, d: f64) -> bool {
     let attrs = route.attrs_at(d);
-    attrs.vertical.class == 0 && attrs.category == Category::Rail
+    attrs.vertical.class == 0 && attrs.is_main_line()
 }
 
 /// A new track may run beside the route at `d`: it is a railway on the
 /// ground or on a bridge.
 fn buildable(route: &RouteInfo, d: f64) -> bool {
     let attrs = route.attrs_at(d);
-    attrs.vertical.class >= 0 && attrs.category == Category::Rail
+    attrs.vertical.class >= 0 && attrs.is_main_line()
 }
 
 /// The layer of the bridge the route crosses at `d`, if it does.

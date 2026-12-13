@@ -131,7 +131,11 @@ fn extras(reinforce: bool) -> ImportExtras {
 }
 
 fn import(json: &str, extras: &ImportExtras) -> ImportOutput {
-    let types = vec!["rail".to_string()];
+    import_kinds(json, &["rail"], extras)
+}
+
+fn import_kinds(json: &str, kinds: &[&str], extras: &ImportExtras) -> ImportOutput {
+    let types: Vec<String> = kinds.iter().map(ToString::to_string).collect();
     import_orm(json, "test", &types, true, None, false, &HashMap::new(), extras, &|_| {}).expect("import succeeds")
 }
 
@@ -239,6 +243,24 @@ fn a_bay_platform_starting_at_its_switch_is_open_there() {
     assert_eq!(mixed.shape, "혼합형", "{mixed:#?}");
     let stub = mixed.rows.iter().find(|r| r.rule.starts_with("(5)")).unwrap_or_else(|| panic!("a stub-end row: {mixed:#?}"));
     assert_eq!(stub.terminus, Some((0, 0, 1)), "{mixed:#?}");
+}
+
+/// `double_line` mapped as light rail, as an S-Bahn often is, in the
+/// main-line network or not.
+fn light_rail_double_line(usage: Option<&str>) -> String {
+    let tags = usage.map_or(json!({"railway": "light_rail"}), |u| json!({"railway": "light_rail", "usage": u}));
+    double_line().replace(&rail().to_string(), &tags.to_string()).replace(r#""train":"yes""#, r#""light_rail":"yes","train":"yes""#)
+}
+
+#[test]
+fn light_rail_in_the_main_line_network_is_analysed_like_rail() {
+    let analysed = |usage| {
+        let out = import_kinds(&light_rail_double_line(usage), &["light_rail"], &extras(true));
+        out.report.reinforcement.expect("analysis asked for").stations.into_iter().map(|s| s.name).collect::<Vec<_>>()
+    };
+    assert!(analysed(Some("main")).contains(&"통과역".to_string()), "{:?}", analysed(Some("main")));
+    assert!(analysed(Some("branch")).contains(&"통과역".to_string()));
+    assert!(analysed(None).is_empty(), "{:?}", analysed(None));
 }
 
 #[test]
