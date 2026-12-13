@@ -78,7 +78,6 @@ const STATUS_OWN_TRACK: &str = "추월 가능 (옆 선로로 통과)";
 /// Where a faster train stops when its way passes no platform.
 const NO_FAST_STOP: &str = "통과 경로에 승강장 없음 — RB와 같은 승강장";
 const LATER_NO_STOP: &str = "이 방향 정차 승강장 없음 — 이 단계에서 만들지 않음";
-const LATER_JOINT: &str = "이웃 역과 공동 설계 (연속 4선) — 다음 단계에서 만듦";
 const NEW_SIGNALS: &str = "새 분기 앞 진입 신호·새 선로 출발 신호·일방통행 신호 추가, 이어지는 본선 신호 재배치 필요 (3단계에서 계산)";
 
 /// What a station wants built.
@@ -86,8 +85,9 @@ pub(super) enum Want<'a> {
     /// A passing loop beside its through platforms (single track).
     Loop(Vec<&'a Stretch>),
     /// A passing siding for trains stopping at `stop` on their way `dir`
-    /// along its track towards `toward` (double track).
-    Siding { toward: String, stop: Stretch, dir: i8 },
+    /// along its track towards `toward` (double track), shared with the
+    /// station `joined` (an index) next that way when they are close.
+    Siding { toward: String, stop: Stretch, dir: i8, joined: Option<usize> },
     /// Something this stage does not build, and why.
     Later { toward: String, reason: &'static str },
 }
@@ -411,6 +411,8 @@ impl<'a> Look<'a> {
         }
         let status = if checks.is_empty() { "(이 방향 정차 승강장 없음)" } else { "(대피선 없음)" };
         let joint = checks.first().and_then(|(p, dir, _)| self.joint(p, *dir));
+        let partner = joint.as_ref().map(|j| j.1);
+        let joint = joint.map(|j| j.0);
         let template = if joint.is_some() { "4-Bypass 부분 적용 — 이 방향 연속 대피선만 (연속 4선)" } else { "2-Bypass — 이 방향 부본선 1선과 분기 2개만" };
         let mut row = DirectionRow {
             status: format!("{STATUS_NO_OVERTAKING} {status}"),
@@ -427,8 +429,7 @@ impl<'a> Look<'a> {
         let want = match (checks.first(), joint) {
             _ if at_edge(&row) => None,
             (None, _) => Some(Want::Later { toward, reason: LATER_NO_STOP }),
-            (Some(_), Some(_)) => Some(Want::Later { toward, reason: LATER_JOINT }),
-            (Some((p, dir, _)), None) => Some(Want::Siding { toward, stop: p.clone(), dir: *dir }),
+            (Some((p, dir, _)), _) => Some(Want::Siding { toward, stop: p.clone(), dir: *dir, joined: partner }),
         };
         (row, want)
     }
@@ -566,26 +567,23 @@ impl<'a> Look<'a> {
     }
 
     /// Why a new loop beside `p` (trains heading `dir`) must be planned with
-    /// the next station: their switches would overlap, or (when chosen) they
-    /// are close.
-    fn joint(&self, p: &Stretch, dir: i8) -> Option<String> {
+    /// the next station, and which station (an index): their switches would
+    /// overlap, or (when chosen) they are close.
+    fn joint(&self, p: &Stretch, dir: i8) -> Option<(String, usize)> {
         let s = &self.inputs.extras.settings;
         let close = if self.inputs.extras.reinforce.is_some_and(|r| r.join_close_stations) { s.joint_distance_m } else { 0.0 };
         let reach = close.max(2.0 * TEMPLATE_REACH);
         let found = self.g.search(&[platform_end(p, dir, true)], 1, reach, None);
-        let (gap, name) = self.next_station(&found.legs)?;
-        if gap < 2.0 * TEMPLATE_REACH {
-            Some(format!("{name}까지 {gap:.0} m: 새 분기부가 겹쳐 공동 설계"))
+        let (gap, next) = found.legs.iter().filter_map(|l| self.station_entered(l)).min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let name = &self.stations[next].name;
+        let why = if gap < 2.0 * TEMPLATE_REACH {
+            format!("{name}까지 {gap:.0} m: 새 분기부가 겹쳐 연속 대피선으로 함께 만들어 봄 (안 되면 역마다 따로)")
+        } else if gap < close {
+            format!("{name}까지 {gap:.0} m: 연속 4선화 옵션으로 연속 대피선을 함께 만들어 봄 (안 되면 역마다 따로)")
         } else {
-            (gap < close).then(|| format!("{name}까지 {gap:.0} m: 연속 4선화 옵션으로 공동 설계"))
-        }
-    }
-
-    /// The nearest other station's platform the search's legs reach, and how far.
-    fn next_station(&self, legs: &[Leg]) -> Option<(f64, String)> {
-        legs.iter().filter_map(|l| self.station_entered(l))
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(d, j)| (d, self.stations[j].name.clone()))
+            return None;
+        };
+        Some((why, next))
     }
 
     /// The station side a train on `p` heading `dir` leaves towards.

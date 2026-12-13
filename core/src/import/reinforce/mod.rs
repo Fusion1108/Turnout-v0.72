@@ -5,7 +5,8 @@
 //! built. Judged on the tracks about to be written, from how they connect,
 //! not from station importance. Analysis only unless building is chosen;
 //! then, for now, single-track stations without a passing loop get one, and
-//! each direction of a double-track station without a passing siding one.
+//! each direction of a double-track station without a passing siding one,
+//! shared by close stations along the same main track.
 
 mod construction;
 mod graph;
@@ -80,8 +81,9 @@ pub(super) fn analyse(inputs: &Inputs) -> (ReinforcementReport, Plans) {
         .unzip();
     let mut plans = Plans::default();
     if inputs.build {
-        for (station, want) in stations.iter().zip(&wanted).flat_map(|(s, wants)| wants.iter().map(move |w| (s, w))) {
-            plans.add(plan(inputs, station, want));
+        let wants: Vec<(usize, &Want)> = wanted.iter().enumerate().flat_map(|(i, ws)| ws.iter().map(move |w| (i, w))).collect();
+        for result in groups(&wants).iter().flat_map(|group| plan(inputs, &stations, group)) {
+            plans.add(result);
         }
     }
     let unmet = analysed.iter().flat_map(|s| s.rows.iter()
@@ -101,17 +103,85 @@ pub(super) fn analyse(inputs: &Inputs) -> (ReinforcementReport, Plans) {
     (report, plans)
 }
 
-/// The plan for what `station` wants, or why there is none.
-fn plan(inputs: &Inputs, station: &Station, want: &Want) -> Result<construction::Plan, rounds::Refusal> {
-    let refusal = |toward: Option<&String>, reason: String| rounds::Refusal { station: station.name.clone(), at: lat_lon(station.centre), toward: toward.cloned(), reason };
-    match want {
-        Want::Loop(through) => construction::plan_loop(inputs, &station.name, station.centre, through).map_err(|r| refusal(None, r)),
-        Want::Siding { toward, stop, dir } => {
-            let platforms: Vec<&Stretch> = station.members.iter().map(|&i| &inputs.stretches[i]).filter(|p| p.category == Category::Rail).collect();
-            construction::plan_siding(inputs, &station.name, station.centre, toward, stop, *dir, &platforms).map_err(|r| refusal(Some(toward), r))
-        }
-        Want::Later { toward, reason } => Err(refusal(Some(toward), (*reason).to_string())),
+/// The wants `(station index, want)` planned together: each siding with
+/// those of the close stations it is joined to along the same main track,
+/// in order, and every other want alone.
+fn groups<'w, 'a>(wants: &[(usize, &'w Want<'a>)]) -> Vec<Vec<(usize, &'w Want<'a>)>> {
+    let next: Vec<Option<usize>> = (0..wants.len()).map(|k| successor(wants, k)).collect();
+    let mut taken = vec![false; wants.len()];
+    let mut out = Vec::new();
+    for head in (0..wants.len()).filter(|&k| !next.contains(&Some(k))) {
+        let chain: Vec<usize> = std::iter::successors(Some(head), |&k| next[k]).take_while(|&k| !std::mem::replace(&mut taken[k], true)).collect();
+        out.push(chain.into_iter().map(|k| wants[k]).collect());
     }
+    out.extend((0..wants.len()).filter(|&k| !taken[k]).map(|k| vec![wants[k]]));
+    out
+}
+
+/// The siding want of the station want `k`'s siding is joined to, for
+/// trains running the same way along the same main track.
+fn successor(wants: &[(usize, &Want)], k: usize) -> Option<usize> {
+    let Want::Siding { stop, dir, joined: Some(j), .. } = wants[k].1 else { return None };
+    wants.iter().position(|&(i, w)| i == *j && matches!(w, Want::Siding { stop: s, dir: d, .. } if s.route == stop.route && d == dir))
+}
+
+/// The plans for what the stations of `group` want, or why there are none.
+fn plan(inputs: &Inputs, stations: &[Station], group: &[(usize, &Want)]) -> Vec<Result<construction::Plan, Vec<rounds::Refusal>>> {
+    let refusal = |i: usize, toward: Option<&String>, reason: &str| rounds::Refusal { station: stations[i].name.clone(), at: lat_lon(stations[i].centre), toward: toward.cloned(), reason: reason.to_string() };
+    match group {
+        [(i, Want::Loop(through))] => vec![construction::plan_loop(inputs, &stations[*i].name, stations[*i].centre, through).map_err(|r| vec![refusal(*i, None, &r)])],
+        [(i, Want::Later { toward, reason })] => vec![Err(vec![refusal(*i, Some(toward), reason)])],
+        _ => {
+            let stops: Vec<construction::SidingStop> = group.iter().filter_map(|&(i, w)| siding_stop(inputs, &stations[i], w)).collect();
+            sidings(inputs, &stops)
+        }
+    }
+}
+
+/// The siding plans for `stops`, close stations in order along one main
+/// track: from each station on, one siding for the longest run of them it
+/// fits, else for that station alone, else why not.
+fn sidings(inputs: &Inputs, stops: &[construction::SidingStop]) -> Vec<Result<construction::Plan, Vec<rounds::Refusal>>> {
+    let mut out = Vec::new();
+    let mut rest = stops;
+    while let Some(first) = rest.first() {
+        let (taken, result) = longest_run(inputs, rest);
+        out.push(result.map_err(|reason| vec![rounds::Refusal {
+            station: first.name.to_string(),
+            at: lat_lon(first.centre),
+            toward: Some(first.toward.to_string()),
+            reason,
+        }]));
+        rest = &rest[taken..];
+    }
+    out
+}
+
+/// How many of `stops`, from the first, one siding serves, and its plan:
+/// the longest run of them it fits, else the first station's own.
+fn longest_run(inputs: &Inputs, stops: &[construction::SidingStop]) -> (usize, Result<construction::Plan, String>) {
+    let alone = construction::plan_siding(inputs, &stops[..1]);
+    if alone.is_err() {
+        return (1, alone);
+    }
+    (2..=stops.len())
+        .map(|n| (n, construction::plan_siding(inputs, &stops[..n])))
+        .take_while(|(_, p)| p.is_ok())
+        .last()
+        .unwrap_or((1, alone))
+}
+
+/// What a siding `want` of `station` asks for.
+fn siding_stop<'a>(inputs: &'a Inputs, station: &'a Station, want: &'a Want) -> Option<construction::SidingStop<'a>> {
+    let Want::Siding { toward, stop, dir, .. } = want else { return None };
+    Some(construction::SidingStop {
+        name: &station.name,
+        centre: station.centre,
+        toward,
+        stop,
+        dir: *dir,
+        platforms: station.members.iter().map(|&i| &inputs.stretches[i]).filter(|p| p.category == Category::Rail).collect(),
+    })
 }
 
 /// What the analysis was based on, to tell later whether it still holds.

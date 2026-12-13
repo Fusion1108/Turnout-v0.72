@@ -5,7 +5,9 @@
 //! and leaves and rejoins it by S-curves gentler than the template's
 //! switches. A siding lies on the outer side of its main track, just past an
 //! outer platform there (which then serves both, as an island) or else with a
-//! new platform of its own. Nothing existing moves: the two switches are new
+//! new platform of its own. Close stations along the same main track share
+//! one long siding past all their platforms (continuous four-track). Nothing
+//! existing moves: the two switches are new
 //! points on straight parts of the main track. Where the main track crosses
 //! a bridge, the new track gets a bridge of its own beside it. A plan is
 //! refused, with the reason, where other tracks or platforms leave no room.
@@ -91,6 +93,12 @@ const UNDERGROUND: &str = "터널·지하 구간";
 const PLATFORM_RAISED: &str = "새 승강장 자리가 다리 위";
 const AT_EDGE: &str = "지도 경계에 걸림";
 const SEVERAL_TRACKS: &str = "승강장 선로가 둘 이상 — 이 단계에서 만들지 않음";
+const OTHER_MAIN: &str = "연속 4선: 이웃 역 정차 선로가 같은 본선이 아님";
+const OTHER_SIDE: &str = "연속 4선: 역마다 본선 바깥쪽이 다름";
+const PAST_SWITCH: &str = "연속 4선: 역 사이 본선에 기존 분기가 있음";
+/// Offsets (m) of the siding needed by stations of one plan that differ by
+/// less than this are the same.
+const OFFSET_TOLERANCE: f64 = 0.5;
 
 /// A new switch: a point added between two consecutive OSM nodes of the main track.
 #[derive(Debug, Clone, Copy)]
@@ -102,15 +110,26 @@ pub(super) struct Switch {
     pub at: (f64, f64),
 }
 
-/// A passing loop and its platform, ready to be added to the OSM data.
+/// A station a new track serves.
 #[derive(Debug, Clone)]
-pub(super) struct Plan {
+pub(super) struct Stop {
     pub station: String,
     /// `(lat, lon)` of the station, to find it again once built.
     pub at: (f64, f64),
     /// For a passing siding at a double-track station, where the trains it
     /// serves head; none for a passing loop.
     pub toward: Option<String>,
+    /// Closed outline of its new platform, none where it shares the
+    /// station's platform beside the new track.
+    pub platform: Option<Line>,
+}
+
+/// A passing loop or siding and its platforms, ready to be added to the OSM data.
+#[derive(Debug, Clone)]
+pub(super) struct Plan {
+    /// The stations it serves, in order along the main track: one, or
+    /// several close ones sharing a siding.
+    pub stops: Vec<Stop>,
     pub switches: [Switch; 2],
     /// Points of the loop between the switches.
     pub track: Line,
@@ -119,9 +138,6 @@ pub(super) struct Plan {
     pub bridges: Vec<Option<i32>>,
     /// The ground it takes, S-curves included.
     pub path: Line,
-    /// Closed outline of the new platform, none where it shares the
-    /// station's platform beside it.
-    pub platform: Option<Line>,
     /// Trains run on the loop the way the main track's points are ordered.
     pub forward: bool,
     /// Box (Mercator) the new loop and platform take, with room around.
@@ -142,9 +158,14 @@ impl Plan {
         boxes && (near(self, other) || near(other, self))
     }
 
-    /// The lines of ground the new track and platform take.
+    /// The lines of ground the new track and platforms take.
     fn ground(&self) -> impl Iterator<Item = &[(f64, f64)]> {
-        std::iter::once(self.path.as_slice()).chain(self.platform.as_deref())
+        std::iter::once(self.path.as_slice()).chain(self.platforms())
+    }
+
+    /// The outlines of the new platforms.
+    pub fn platforms(&self) -> impl Iterator<Item = &[(f64, f64)]> {
+        self.stops.iter().filter_map(|s| s.platform.as_deref())
     }
 }
 
@@ -156,11 +177,11 @@ pub(super) fn plan_loop(inputs: &Inputs, name: &str, centre: (f64, f64), through
         return Err(SEVERAL_TRACKS.into());
     }
     let extent = through.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.start), b.max(p.end)));
-    let site = Site { inputs, name, centre, main: ri, extent, toward: None };
+    let site = Site { inputs, main: ri, places: vec![Place { name, centre, extent, toward: None, new_platform: true }] };
     let left = inputs.extras.settings.left_hand_traffic;
     let mut reasons: Vec<String> = Vec::new();
     for side in sides(inputs, &inputs.net.routes[ri], through) {
-        match site.plan(Beside { side, offset: LOOP_OFFSET, new_platform: true, forward: keep_right(-side, left) == 1 }) {
+        match site.plan(Beside { side, offset: LOOP_OFFSET, forward: keep_right(-side, left) == 1 }) {
             Ok(plan) => return Ok(plan),
             Err(reason) if !reasons.contains(&reason) => reasons.push(reason),
             Err(_) => {}
@@ -169,33 +190,72 @@ pub(super) fn plan_loop(inputs: &Inputs, name: &str, centre: (f64, f64), through
     Err(reasons.join(" / "))
 }
 
-/// The plan for a passing siding at double-track station `name` for trains
-/// stopping at `stop` on their way `dir` along its track towards `toward`.
-/// The siding runs on the far side of the main track from the other one,
-/// past the station's platform there, which then serves both tracks; where
-/// none lies there, it gets a platform of its own.
-pub(super) fn plan_siding(inputs: &Inputs, name: &str, centre: (f64, f64), toward: &str, stop: &Stretch, dir: i8, platforms: &[&Stretch]) -> Result<Plan, String> {
-    let main = &inputs.net.routes[stop.route];
-    let middle = (stop.start + stop.end) / 2.0;
-    let outer = -inner_side(inputs.net, stop.route, middle).unwrap_or_else(|| keep_right(dir, inputs.extras.settings.left_hand_traffic));
-    let beyond = platform_beyond(inputs, main, outer, platforms);
-    let (offset, new_platform, extent) = match beyond {
-        Some(Beyond { edge, span: (a, b) }) => (edge + PLATFORM_GAP, false, (stop.start.min(a), stop.end.max(b))),
-        None => (LOOP_OFFSET, true, (stop.start, stop.end)),
-    };
-    let site = Site { inputs, name, centre, main: stop.route, extent, toward: Some(toward.to_string()) };
-    site.plan(Beside { side: outer, offset, new_platform, forward: dir == 1 })
+/// A station a passing siding is for: trains stopping at `stop` on their
+/// way `dir` along its track towards `toward`.
+pub(super) struct SidingStop<'a> {
+    pub name: &'a str,
+    pub centre: (f64, f64),
+    pub toward: &'a str,
+    pub stop: &'a Stretch,
+    pub dir: i8,
+    /// The station's rail platforms.
+    pub platforms: Vec<&'a Stretch>,
 }
 
-/// Where on the main track a new track goes, for which station.
+/// The plan for a passing siding at the double-track stations `stops`,
+/// close ones along the same main track the trains run on. The siding runs
+/// on the far side of the main track from the other one, past each
+/// station's platform there, which then serves both tracks; a station with
+/// none there, or one too close to the main track for the siding the others
+/// need, gets a platform of its own.
+pub(super) fn plan_siding(inputs: &Inputs, stops: &[SidingStop]) -> Result<Plan, String> {
+    let first = stops.first().ok_or(OTHER_MAIN)?;
+    let route = first.stop.route;
+    if stops.iter().any(|s| s.stop.route != route || s.dir != first.dir) {
+        return Err(OTHER_MAIN.into());
+    }
+    let main = &inputs.net.routes[route];
+    let left = inputs.extras.settings.left_hand_traffic;
+    let outer = |s: &SidingStop| -inner_side(inputs.net, route, (s.stop.start + s.stop.end) / 2.0).unwrap_or_else(|| keep_right(s.dir, left));
+    let side = outer(first);
+    if stops.iter().any(|s| outer(s) != side) {
+        return Err(OTHER_SIDE.into());
+    }
+    let wanted: Vec<(f64, Option<(f64, f64)>)> = stops.iter().map(|s| match platform_beyond(inputs, main, side, &s.platforms) {
+        Some(Beyond { edge, span }) => (edge + PLATFORM_GAP, Some(span)),
+        None => (LOOP_OFFSET, None),
+    }).collect();
+    let offset = wanted.iter().map(|w| w.0).fold(LOOP_OFFSET, f64::max);
+    let places = stops.iter().zip(&wanted).map(|(s, &(need, span))| {
+        let shared = span.filter(|_| offset - need < OFFSET_TOLERANCE);
+        Place {
+            name: s.name,
+            centre: s.centre,
+            extent: shared.map_or((s.stop.start, s.stop.end), |(a, b)| (s.stop.start.min(a), s.stop.end.max(b))),
+            toward: Some(s.toward.to_string()),
+            new_platform: shared.is_none(),
+        }
+    }).collect();
+    Site { inputs, main: route, places }.plan(Beside { side, offset, forward: first.dir == 1 })
+}
+
+/// Where on the main track a new track goes, for which stations.
 struct Site<'a> {
     inputs: &'a Inputs<'a>,
+    main: usize,
+    /// The stations, in any order.
+    places: Vec<Place<'a>>,
+}
+
+/// One station a new track serves.
+struct Place<'a> {
     name: &'a str,
     centre: (f64, f64),
-    main: usize,
     /// Distances (m) along the main track the stopping place must cover.
     extent: (f64, f64),
     toward: Option<String>,
+    /// It gets a platform of its own, else shares the one it runs past.
+    new_platform: bool,
 }
 
 /// How a new track runs beside the main track.
@@ -204,10 +264,19 @@ struct Beside {
     side: i8,
     /// Distance (m) from the main track.
     offset: f64,
-    /// It gets a platform of its own, else shares the one it runs past.
-    new_platform: bool,
     /// Trains run on it the way the main track's points are ordered.
     forward: bool,
+}
+
+impl Place<'_> {
+    /// Where trains stop: the stretch (m along the main track) as long as
+    /// the stopping place, at least a full train with its margins.
+    fn stopping(&self, s: &super::super::settings::StationImportSettings) -> (f64, f64) {
+        let (start, end) = self.extent;
+        let middle = (start + end) / 2.0;
+        let half = ((end - start) / 2.0).max(s.rail_platform_length_m / 2.0 + s.stop_margin_m);
+        (middle - half, middle + half)
+    }
 }
 
 impl Site<'_> {
@@ -216,23 +285,27 @@ impl Site<'_> {
         let main = &self.inputs.net.routes[self.main];
         let geom = &main.geom;
         let s = &self.inputs.extras.settings;
-        let (start, end) = self.extent;
-        let middle = (start + end) / 2.0;
-        let half = ((end - start) / 2.0).max(s.rail_platform_length_m / 2.0 + s.stop_margin_m) + STRAIGHT_PAD;
+        let (start, end) = self.places.iter().map(|p| p.stopping(s))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (c, d)| (a.min(c), b.max(d)));
         let run = transition(how.offset);
         let switches = [
-            switch_near(main, middle - half - run, -1.0).ok_or(NO_SWITCH_PLACE)?,
-            switch_near(main, middle + half + run, 1.0).ok_or(NO_SWITCH_PLACE)?,
+            switch_near(main, start - STRAIGHT_PAD - run, -1.0).ok_or(NO_SWITCH_PLACE)?,
+            switch_near(main, end + STRAIGHT_PAD + run, 1.0).ok_or(NO_SWITCH_PLACE)?,
         ];
         let (s0, s1) = (switches[0].d, switches[1].d);
         if main.junctions.iter().any(|&j| switches.iter().any(|sw| (j - sw.d).abs() < JUNCTION_CLEAR)) {
             return Err(NEAR_JUNCTION.into());
         }
+        // Past one, the analysis would not see the siding as a way around.
+        if self.places.len() > 1 && main.junctions.iter().any(|&j| j > s0 && j < s1) {
+            return Err(PAST_SWITCH.into());
+        }
         if !along(s0, s1).all(|d| buildable(main, d)) {
             return Err(UNDERGROUND.into());
         }
         let length = s.rail_platform_length_m / 2.0;
-        if how.new_platform && along(middle - length, middle + length).any(|d| bridge(main, d).is_some()) {
+        let middles: Vec<Option<f64>> = self.places.iter().map(|p| p.new_platform.then_some((p.extent.0 + p.extent.1) / 2.0)).collect();
+        if middles.iter().flatten().any(|&m| along(m - length, m + length).any(|d| bridge(main, d).is_some())) {
             return Err(PLATFORM_RAISED.into());
         }
         let offset = |d: f64| how.offset * ease((d - s0) / run) * ease((s1 - d) / run);
@@ -249,40 +322,47 @@ impl Site<'_> {
         let track: Line = spots.iter().map(|&d| place(d)).collect();
         let bridges = std::iter::once(s0).chain(spots).chain([s1]).collect::<Vec<f64>>()
             .windows(2).map(|w| bridge(main, (w[0] + w[1]) / 2.0)).collect();
-        let platform = how.new_platform.then(|| {
-            let edge = |gap: f64| along(middle - length, middle + length).map(move |d| beside(geom, d, how.side, how.offset + gap));
-            let mut ring: Line = edge(PLATFORM_GAP).collect();
-            ring.extend(edge(PLATFORM_GAP + PLATFORM_WIDTH).collect::<Line>().into_iter().rev());
-            ring.push(ring[0]);
-            ring
-        });
-        let ring = platform.as_deref().unwrap_or_default();
-        if !path.iter().chain(ring).all(|&p| inside(self.inputs.extras.area, p)) {
+        let platforms: Vec<Option<Line>> = middles.iter().map(|m| m.map(|m| platform_ring(geom, (m - length, m + length), how))).collect();
+        let rings: Vec<&[(f64, f64)]> = platforms.iter().flatten().map(Vec::as_slice).collect();
+        if !path.iter().chain(rings.iter().copied().flatten()).all(|&p| inside(self.inputs.extras.area, p)) {
             return Err(AT_EDGE.into());
         }
         let net = self.inputs.net;
-        if !clear_of_tracks(net, Some(self.main), &on_ground, TRACK_CLEAR, geom.scale) || !clear_of_tracks(net, None, ring, PLATFORM_CLEAR, geom.scale) {
+        if !clear_of_tracks(net, Some(self.main), &on_ground, TRACK_CLEAR, geom.scale) || !rings.iter().all(|r| clear_of_tracks(net, None, r, PLATFORM_CLEAR, geom.scale)) {
             return Err(NO_ROOM_TRACKS.into());
         }
-        if !clear_of_platforms(self.inputs.features, &on_ground, ring, geom.scale) {
+        if !clear_of_platforms(self.inputs.features, &on_ground, &rings, geom.scale) {
             return Err(NO_ROOM_PLATFORMS.into());
         }
         let corridor = along(s0 - CORRIDOR_PAD, s1 + CORRIDOR_PAD).map(|d| geom.point_at(d)).collect();
+        let bounds = bbox(path.iter().chain(rings.iter().copied().flatten()).copied(), TRACK_CLEAR / geom.scale);
+        let mut stops: Vec<(f64, Stop)> = self.places.iter().zip(platforms).map(|(p, platform)| {
+            let stop = Stop { station: p.name.to_string(), at: lat_lon(p.centre), toward: p.toward.clone(), platform };
+            (p.extent.0, stop)
+        }).collect();
+        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
         Ok(Plan {
-            station: self.name.to_string(),
-            at: lat_lon(self.centre),
-            toward: self.toward.clone(),
+            stops: stops.into_iter().map(|(_, stop)| stop).collect(),
             switches,
-            bounds: bbox(path.iter().chain(ring).copied(), TRACK_CLEAR / geom.scale),
+            bounds,
             track,
             bridges,
             path,
-            platform,
             forward: how.forward,
             main: corridor,
             scale: geom.scale,
         })
     }
+}
+
+/// Closed outline of a new platform along `span` (m along the route) beside
+/// the new track laid `how`.
+fn platform_ring(geom: &RouteGeom, span: (f64, f64), how: Beside) -> Line {
+    let edge = |gap: f64| along(span.0, span.1).map(move |d| beside(geom, d, how.side, how.offset + gap));
+    let mut ring: Line = edge(PLATFORM_GAP).collect();
+    ring.extend(edge(PLATFORM_GAP + PLATFORM_WIDTH).collect::<Line>().into_iter().rev());
+    ring.push(ring[0]);
+    ring
 }
 
 /// Length (m) of the S-curve to a track `offset` (m) aside: as long as the
@@ -464,9 +544,9 @@ fn clear_of_tracks(net: &Network, skip: Option<usize>, pts: &[(f64, f64)], clear
     })
 }
 
-/// No platform at ground level touches the new loop or overlaps the new platform.
-fn clear_of_platforms(features: &Features, track: &[(f64, f64)], platform: &[(f64, f64)], scale: f64) -> bool {
-    let area = bbox(track.iter().chain(platform).copied(), TRACK_CLEAR / scale);
+/// No platform at ground level touches the new loop or overlaps a new platform.
+fn clear_of_platforms(features: &Features, track: &[(f64, f64)], platforms: &[&[(f64, f64)]], scale: f64) -> bool {
+    let area = bbox(track.iter().chain(platforms.iter().copied().flatten()).copied(), TRACK_CLEAR / scale);
     let near = |part: &[(f64, f64)]| part.iter().any(|q| q.0 > area.0 && q.0 < area.2 && q.1 > area.1 && q.1 < area.3);
     features.platforms.iter()
         .filter(|f| f.vertical.is_none_or(|v| v.class == 0))
@@ -474,8 +554,8 @@ fn clear_of_platforms(features: &Features, track: &[(f64, f64)], platform: &[(f6
         .filter(|(_, part)| near(part))
         .all(|(is_area, part)| {
             let touches = track.iter().any(|&p| (is_area && point_in_ring(p, part)) || point_polyline_dist(p, part) * scale < PLATFORM_CLEAR);
-            let overlaps = part.iter().any(|&q| point_in_ring(q, platform))
-                || (is_area && platform.iter().any(|&p| point_in_ring(p, part)));
+            let overlaps = platforms.iter().any(|platform| part.iter().any(|&q| point_in_ring(q, platform))
+                || (is_area && platform.iter().any(|&p| point_in_ring(p, part))));
             !touches && !overlaps
         })
 }

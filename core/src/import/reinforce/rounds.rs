@@ -14,7 +14,7 @@ use crate::nrc1::NrclipFile;
 use super::super::geometry::{bbox, dist, point_polyline_dist};
 use super::super::join::blueprint_lines;
 use super::super::ImportOutput;
-use super::construction::{Line, Plan, LOOP_RADIUS};
+use super::construction::{Line, Plan, Stop, LOOP_RADIUS};
 use super::report::ReinforcementReport;
 use super::synthesis::with_plans;
 use super::report::DirectionRow;
@@ -58,6 +58,8 @@ const BUILT_SIDING: &str = "대피선 1선·분기 2개 자동 건설 (건설 �
 const BUILT_SIDING_PLATFORM: &str = " — 새 승강장 1개";
 const BUILT_SIDING_SHARED: &str = " — 바깥 기존 승강장을 섬식으로 함께 씀";
 const BUILT_SIDING_TEMPLATE: &str = "2-Bypass — 이 방향 부본선 1선과 분기 2개만 (실제 선로 따라 휨, 본선 바깥쪽)";
+const BUILT_JOINT: &str = "이웃 역과 함께 쓰는 연속 대피선 1선·분기 2개 자동 건설 (건설 후 다시 분석: 이 방향 추월 가능)";
+const BUILT_JOINT_TEMPLATE: &str = "4-Bypass 부분 적용 — 이 방향 연속 대피선만 (연속 4선, 실제 선로 따라 휨, 본선 바깥쪽)";
 const UNCHECKED: &str = "도로·물·건물 미검사 — 게임에서 건설 가능 여부 미확인";
 const LOOP_DIRECTION: &str = "본선은 단선 그대로라 방향 태그 없음 (교행선에만 방향 태그)";
 const SIDING_DIRECTION: &str = "대피선은 이 방향 본선의 진행 방향을 이어받음 (방향 태그)";
@@ -82,17 +84,18 @@ pub(in super::super) struct Plans {
 
 impl Plans {
     /// Plans one after another, refusing one that takes ground an earlier one took.
-    pub(super) fn add(&mut self, plan: std::result::Result<Plan, Refusal>) {
+    pub(super) fn add(&mut self, plan: std::result::Result<Plan, Vec<Refusal>>) {
         match plan {
-            Ok(p) if self.planned.iter().any(|q| q.overlaps(&p)) => self.refused.push(refusal(&p, OVERLAPS)),
+            Ok(p) if self.planned.iter().any(|q| q.overlaps(&p)) => self.refused.extend(refusals(&p, OVERLAPS)),
             Ok(p) => self.planned.push(p),
-            Err(r) => self.refused.push(r),
+            Err(r) => self.refused.extend(r),
         }
     }
 }
 
-fn refusal(p: &Plan, reason: &str) -> Refusal {
-    Refusal { station: p.station.clone(), at: p.at, toward: p.toward.clone(), reason: reason.to_string() }
+/// A refusal for each station `p` serves.
+fn refusals<'a>(p: &'a Plan, reason: &'a str) -> impl Iterator<Item = Refusal> + 'a {
+    p.stops.iter().map(move |s| Refusal { station: s.station.clone(), at: s.at, toward: s.toward.clone(), reason: reason.to_string() })
 }
 
 /// Build what `first`, the import of `json`, planned and check it, importing
@@ -115,14 +118,16 @@ pub(in super::super) fn build(
         let out = match run(&with_plans(&data, &planned).to_string()) {
             Ok(out) => out,
             Err(e) => {
-                refused.extend(planned.drain(..).map(|p| refusal(&p, &format!("{IMPORT_FAILED}: {e}"))));
+                let reason = format!("{IMPORT_FAILED}: {e}");
+                refused.extend(planned.iter().flat_map(|p| refusals(p, &reason)));
+                planned.clear();
                 break;
             }
         };
         let after = Pass { report: out.report.reinforcement.clone().unwrap_or_default(), unresolved: &out.report.unresolved_single_track, slowed: slowed(&out), lines: game_lines(&out) };
         let was = Pass { report: before.clone(), unresolved: &first.report.unresolved_single_track, slowed: slowed(&first), lines: first_lines.clone() };
-        let added = |p: &Plan| planned.iter().filter(|q| q.station == p.station && q.at == p.at).count();
-        let checked: Vec<_> = planned.iter().map(|p| check(&was, &after, p, added(p))).collect();
+        let added = |s: &Stop| planned.iter().flat_map(|q| &q.stops).filter(|t| t.station == s.station && t.at == s.at).count();
+        let checked: Vec<_> = planned.iter().map(|p| check(&was, &after, p, &added)).collect();
         let (held, failed): (Vec<_>, Vec<_>) = planned.into_iter().zip(checked)
             .partition(|(_, r)| r.is_ok());
         if failed.is_empty() {
@@ -130,9 +135,9 @@ pub(in super::super) fn build(
             return Ok(finished(out, &built, &refused, &before));
         }
         planned = held.into_iter().map(|(p, _)| p).collect();
-        refused.extend(failed.iter().map(|(p, r)| refusal(p, r.as_ref().err().map_or("", String::as_str))));
+        refused.extend(failed.iter().flat_map(|(p, r)| refusals(p, r.as_ref().err().map_or("", String::as_str))));
     }
-    refused.extend(planned.iter().map(|p| refusal(p, TOO_MANY_ROUNDS)));
+    refused.extend(planned.iter().flat_map(|p| refusals(p, TOO_MANY_ROUNDS)));
     Ok(finished(first, &[], &refused, &before))
 }
 
@@ -146,32 +151,40 @@ struct Pass<'a> {
     lines: Vec<Line>,
 }
 
-/// Whether the station of `plan` came out as planned, with `added` new
-/// platform tracks in all, with the main track's tightest radius (m) before
-/// and after, else why not.
-fn check(before: &Pass, after: &Pass, plan: &Plan, added: usize) -> std::result::Result<[f64; 2], String> {
-    let (Some(was), Some(now)) = (find(&before.report, &plan.station, plan.at), find(&after.report, &plan.station, plan.at)) else { return Err(NOT_FOUND.into()) };
-    let (was, now) = (&before.report.stations[was], &after.report.stations[now]);
-    let near = |list: &[(f64, f64)]| list.iter().filter(|&&p| ground_gap(p, plan.at) <= CHECK_RADIUS).count();
+/// Whether every station of `plan` came out as planned, each with `added`
+/// new platform tracks in all, with the main track's tightest radius (m)
+/// before and after, else why not.
+fn check(before: &Pass, after: &Pass, plan: &Plan, added: &dyn Fn(&Stop) -> usize) -> std::result::Result<[f64; 2], String> {
     let (Some(r0), Some(r1)) = (main_radius(&before.lines, plan), main_radius(&after.lines, plan)) else { return Err(MAIN_LOST.into()) };
+    plan.stops.iter().try_for_each(|stop| check_stop(before, after, stop, added(stop)))?;
+    if r1 < r0.min(STRAIGHT_RADIUS) * (1.0 - RADIUS_TOLERANCE) {
+        return Err(format!("{MAIN_SLOWER} (최소 곡선반경 {} → {})", radius_text(r0), radius_text(r1)));
+    }
+    Ok([r0, r1])
+}
+
+/// Whether station `stop` came out as planned, with `added` new platform
+/// tracks in all, else why not.
+fn check_stop(before: &Pass, after: &Pass, stop: &Stop, added: usize) -> std::result::Result<(), String> {
+    let (Some(was), Some(now)) = (find(&before.report, &stop.station, stop.at), find(&after.report, &stop.station, stop.at)) else { return Err(NOT_FOUND.into()) };
+    let (was, now) = (&before.report.stations[was], &after.report.stations[now]);
+    let near = |list: &[(f64, f64)]| list.iter().filter(|&&p| ground_gap(p, stop.at) <= CHECK_RADIUS).count();
     if now.platform_tracks != was.platform_tracks + added {
         Err(PLATFORM_ELSEWHERE.into())
-    } else if !now.rows.iter().any(|r| works(r, plan)) {
-        Err(if plan.toward.is_some() { STILL_NO_OVERTAKING } else { STILL_NO_PASSING }.into())
+    } else if !now.rows.iter().any(|r| works(r, stop)) {
+        Err(if stop.toward.is_some() { STILL_NO_OVERTAKING } else { STILL_NO_PASSING }.into())
     } else if near(after.unresolved) > near(before.unresolved) {
         Err(MORE_UNRESOLVED.into())
     } else if near(&after.slowed) > near(&before.slowed) {
         Err(MORE_SLOWED.into())
-    } else if r1 < r0.min(STRAIGHT_RADIUS) * (1.0 - RADIUS_TOLERANCE) {
-        Err(format!("{MAIN_SLOWER} (최소 곡선반경 {} → {})", radius_text(r0), radius_text(r1)))
     } else {
-        Ok([r0, r1])
+        Ok(())
     }
 }
 
-/// The row is the one `plan` is for, and trains pass or overtake there.
-fn works(row: &DirectionRow, plan: &Plan) -> bool {
-    match &plan.toward {
+/// The row is the one `stop` is for, and trains pass or overtake there.
+fn works(row: &DirectionRow, stop: &Stop) -> bool {
+    match &stop.toward {
         Some(toward) => &row.toward == toward && row.status.starts_with(STATUS_OVERTAKING),
         None => row.status == STATUS_PASSING,
     }
@@ -250,24 +263,11 @@ fn finished(mut out: ImportOutput, built: &[(Plan, [f64; 2])], refused: &[Refusa
             _ => {}
         }
     }
-    for (plan, [r0, r1]) in built {
-        let Some(i) = find(report, &plan.station, plan.at) else { continue };
-        let speed = format!(
-            "새 분기: 곡선반경 ≈{LOOP_RADIUS:.0} m (같은 방법으로 잰 템플릿 ≈970–1040 m보다 완만) → 추정 ≈110 km/h 이상, 게임 미검증 / 본선: 최소 곡선반경 {} → {} (선로 위치 그대로, 분기점만 추가) → 속도 유지",
-            radius_text(*r0), radius_text(*r1),
-        );
-        let (text, template, direction) = match (&plan.toward, plan.platform.is_some()) {
-            (None, _) => (BUILT_PLAN.to_string(), BUILT_TEMPLATE, LOOP_DIRECTION),
-            (Some(_), true) => (format!("{BUILT_SIDING}{BUILT_SIDING_PLATFORM}"), BUILT_SIDING_TEMPLATE, SIDING_DIRECTION),
-            (Some(_), false) => (format!("{BUILT_SIDING}{BUILT_SIDING_SHARED}"), BUILT_SIDING_TEMPLATE, SIDING_DIRECTION),
-        };
-        report.stations[i].rows.iter_mut().filter(|r| works(r, plan)).for_each(|row| {
-            row.plan.clone_from(&text);
-            row.template = template.into();
-            row.branch_speed.clone_from(&speed);
-            row.reasons = vec![UNCHECKED.into(), direction.into()];
-        });
-        report.built.push(plan.toward.as_ref().map_or_else(|| plan.station.clone(), |t| format!("{} → {t}", plan.station)));
+    for (plan, radii) in built {
+        let joint = plan.stops.len() > 1;
+        for stop in &plan.stops {
+            mark_built(report, stop, joint, *radii);
+        }
     }
     for r in refused {
         let Some(i) = find(report, &r.station, r.at) else { continue };
@@ -277,4 +277,28 @@ fn finished(mut out: ImportOutput, built: &[(Plan, [f64; 2])], refused: &[Refusa
         });
     }
     out
+}
+
+/// Write into `report` what was built for `stop`, on a siding shared with
+/// other stations when `joint`, with the main track's tightest radius
+/// before and after.
+fn mark_built(report: &mut ReinforcementReport, stop: &Stop, joint: bool, [r0, r1]: [f64; 2]) {
+    let Some(i) = find(report, &stop.station, stop.at) else { return };
+    let speed = format!(
+        "새 분기: 곡선반경 ≈{LOOP_RADIUS:.0} m (같은 방법으로 잰 템플릿 ≈970–1040 m보다 완만) → 추정 ≈110 km/h 이상, 게임 미검증 / 본선: 최소 곡선반경 {} → {} (선로 위치 그대로, 분기점만 추가) → 속도 유지",
+        radius_text(r0), radius_text(r1),
+    );
+    let platform = if stop.platform.is_some() { BUILT_SIDING_PLATFORM } else { BUILT_SIDING_SHARED };
+    let (text, template, direction) = match (&stop.toward, joint) {
+        (None, _) => (BUILT_PLAN.to_string(), BUILT_TEMPLATE, LOOP_DIRECTION),
+        (Some(_), false) => (format!("{BUILT_SIDING}{platform}"), BUILT_SIDING_TEMPLATE, SIDING_DIRECTION),
+        (Some(_), true) => (format!("{BUILT_JOINT}{platform}"), BUILT_JOINT_TEMPLATE, SIDING_DIRECTION),
+    };
+    report.stations[i].rows.iter_mut().filter(|r| works(r, stop)).for_each(|row| {
+        row.plan.clone_from(&text);
+        row.template = template.into();
+        row.branch_speed.clone_from(&speed);
+        row.reasons = vec![UNCHECKED.into(), direction.into()];
+    });
+    report.built.push(stop.toward.as_ref().map_or_else(|| stop.station.clone(), |t| format!("{} → {t}", stop.station)));
 }

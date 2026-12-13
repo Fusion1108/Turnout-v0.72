@@ -513,6 +513,60 @@ fn a_siding_beyond_a_side_platform_makes_it_an_island() {
     assert!(near.is_empty() && between.is_empty(), "points near the main tracks {near:?}, between them {between:?}");
 }
 
+/// A 6 km double track (5 m apart) with two stops whose side platforms lie
+/// just outside the main tracks, `gap` metres apart: "앞역" from x = 2000
+/// and "뒷역" after it.
+fn double_line_with_close_stops(gap: f64) -> String {
+    let mut el = Vec::new();
+    track(&mut el, 1, 1000, 0.0, 6000.0, 0.0);
+    track(&mut el, 2, 2000, 0.0, 6000.0, 5.0);
+    for (k, (x0, name)) in [(2000.0, "앞역"), (2400.0 + gap, "뒷역")].into_iter().enumerate() {
+        let id = 50 + 2 * k as u64;
+        platform(&mut el, id, x0, x0 + 400.0, -1.7, -4.7);
+        platform(&mut el, id + 1, x0, x0 + 400.0, 6.7, 9.7);
+        stop_area(&mut el, 60 + k as u64, &[id, id + 1], name);
+    }
+    json!({"elements": el}).to_string()
+}
+
+/// `building` with close stations joined or not.
+fn joining(join: bool) -> ImportExtras {
+    let mut e = building(false);
+    e.reinforce = Some(ReinforceOptions { analysis_only: false, join_close_stations: join });
+    e
+}
+
+#[test]
+fn close_stations_share_one_siding_each_way() {
+    for (gap, join) in [(300.0, false), (1200.0, true)] {
+        let out = import(&double_line_with_close_stops(gap), &joining(join));
+        let report = out.report.reinforcement.as_ref().expect("analysis asked for");
+        assert_eq!(report.built.len(), 4, "gap {gap}: {report:#?}");
+        for name in ["앞역", "뒷역"] {
+            let stop = station(report, name);
+            assert_eq!(statuses(stop), ["추월 가능", "추월 가능"], "gap {gap}: {stop:#?}");
+            assert!(stop.rows.iter().all(|r| r.plan.starts_with("이웃 역과 함께 쓰는 연속 대피선") && r.template.starts_with("4-Bypass")), "gap {gap}: {stop:#?}");
+        }
+        // One new track each way: north of the north main, south of the south one.
+        let new: Vec<Vec<(f64, f64)>> = places(&out, 1).into_iter().filter(|l| l.iter().any(|p| p.0 < -1.0 || p.0 > 6.0)).collect();
+        assert_eq!(new.len(), 2, "gap {gap}: {new:?}");
+        let (near, between) = crowding(&out);
+        assert!(near.is_empty() && between.is_empty(), "points near the main tracks {near:?}, between them {between:?}");
+    }
+}
+
+#[test]
+fn stations_not_joined_get_a_siding_each() {
+    let out = import(&double_line_with_close_stops(1200.0), &joining(false));
+    let report = out.report.reinforcement.as_ref().expect("analysis asked for");
+    assert_eq!(report.built.len(), 4, "{report:#?}");
+    for name in ["앞역", "뒷역"] {
+        let stop = station(report, name);
+        assert_eq!(statuses(stop), ["추월 가능", "추월 가능"], "{stop:#?}");
+        assert!(stop.rows.iter().all(|r| r.plan.starts_with("대피선 1선")), "{stop:#?}");
+    }
+}
+
 #[test]
 fn a_station_that_lets_trains_overtake_gets_no_siding() {
     let json = double_line();

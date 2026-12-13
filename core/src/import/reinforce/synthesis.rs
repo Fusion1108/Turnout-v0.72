@@ -1,7 +1,7 @@
 //! Planned facilities as OSM data: each plan's switches become nodes added
 //! to the main track's ways, its loop new ways between them (one for each
-//! bridge it crosses and each stretch between) and its platform, if it has
-//! its own, a new area. The data is then imported again
+//! bridge it crosses and each stretch between) and each platform of its
+//! own a new area. The data is then imported again
 //! as if OSM had them, so the new tracks get the same junctions, platforms,
 //! stations and signals.
 //! Only the copy in memory changes, so importing again adds nothing twice.
@@ -44,11 +44,12 @@ pub(super) fn with_plans(data: &Value, plans: &[Plan]) -> Value {
         for (nodes, layer) in stretches(&way, &plan.bridges) {
             added.push(json!({ "type": "way", "id": ids.next(), "nodes": nodes, "tags": on_bridge(&tags, layer) }));
         }
-        let Some(platform) = &plan.platform else { continue };
-        let mut outline = new_nodes(&platform[..platform.len() - 1], &mut ids, &mut added);
-        outline.push(outline[0]);
-        let tags: Map<String, Value> = PLATFORM_TAGS.iter().map(|(k, v)| ((*k).to_string(), json!(v))).collect();
-        added.push(json!({ "type": "way", "id": ids.next(), "nodes": outline, "tags": tags }));
+        for platform in plan.platforms() {
+            let mut outline = new_nodes(&platform[..platform.len() - 1], &mut ids, &mut added);
+            outline.push(outline[0]);
+            let tags: Map<String, Value> = PLATFORM_TAGS.iter().map(|(k, v)| ((*k).to_string(), json!(v))).collect();
+            added.push(json!({ "type": "way", "id": ids.next(), "nodes": outline, "tags": tags }));
+        }
     }
     for e in elements.iter_mut() {
         split_edges(e, &switches);
