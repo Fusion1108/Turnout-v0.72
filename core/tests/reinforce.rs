@@ -652,3 +652,40 @@ fn a_siding_crosses_the_main_tracks_bridge_on_a_bridge_of_its_own() {
     let (near, between) = crowding(&out);
     assert!(near.is_empty() && between.is_empty(), "points near the main tracks {near:?}, between them {between:?}");
 }
+
+/// A 6 km double track (5 m apart) on a bridge or in a tunnel, as `level`
+/// tags say, from x = 1500 to 3500, with side platforms at "높은역" there.
+fn double_line_off_the_ground(level: &Value) -> String {
+    let mut el = Vec::new();
+    let mut off = rail();
+    off.as_object_mut().expect("tags").extend(level.as_object().expect("level tags").clone());
+    for (id, first, y) in [(1, 1000, 0.0), (2, 2000, 5.0)] {
+        let ids = line_nodes(&mut el, first, 0.0, 6000.0, y);
+        el.push(way(id, &ids[..=15], &rail()));
+        el.push(way(id + 10, &ids[15..=35], &off));
+        el.push(way(id + 20, &ids[35..], &rail()));
+    }
+    platform(&mut el, 50, 2300.0, 2700.0, -1.7, -4.7);
+    platform(&mut el, 51, 2300.0, 2700.0, 6.7, 9.7);
+    stop_area(&mut el, 60, &[50, 51], "높은역");
+    json!({"elements": el}).to_string()
+}
+
+fn tracks_at(out: &ImportOutput, below: bool) -> usize {
+    let file = NrclipFile::from_bytes(&out.bytes).expect("reads back");
+    file.collections.iter().flat_map(|c| &c.clips).flat_map(|c| &c.tracks).filter(|t| if below { t.layer < 0 } else { t.layer > 0 }).count()
+}
+
+#[test]
+fn stations_on_a_bridge_or_in_a_tunnel_get_sidings_at_their_level() {
+    for (level, below) in [(json!({"bridge": "yes", "layer": "1"}), false), (json!({"tunnel": "yes", "layer": "-1"}), true)] {
+        let json = double_line_off_the_ground(&level);
+        let out = import(&json, &building(false));
+        let report = out.report.reinforcement.as_ref().expect("analysis asked for");
+        assert_eq!(report.built.len(), 2, "{level}: {report:#?}");
+        assert_eq!(statuses(station(report, "높은역")), ["추월 가능", "추월 가능"], "{level}: {report:#?}");
+        assert!(tracks_at(&out, below) > tracks_at(&import(&json, &extras(true)), below), "{level}: the sidings are not at the main tracks' level");
+        let (near, between) = crowding(&out);
+        assert!(near.is_empty() && between.is_empty(), "{level}: points near the main tracks {near:?}, between them {between:?}");
+    }
+}

@@ -14,7 +14,8 @@
 
 use super::super::features::Features;
 use super::super::geometry::{bbox, dist, point_in_ring, point_polyline_dist, RouteGeom};
-use super::super::network::{Network, PointAttrs, RouteInfo};
+use super::super::catalog::Vertical;
+use super::super::network::{Network, RouteInfo};
 use super::super::platforms::{Source, Stretch};
 use super::super::signals::keep_right;
 use super::super::MIN_SEGMENT;
@@ -88,8 +89,7 @@ pub(super) const NO_ROOM_TRACKS: &str = "공간 부족 (다른 선로)";
 pub(super) const NO_ROOM_PLATFORMS: &str = "공간 부족 (기존 승강장)";
 const NO_SWITCH_PLACE: &str = "본선 급곡선 구간이라 분기 자리 없음";
 const NEAR_JUNCTION: &str = "기존 분기와 겹침";
-const UNDERGROUND: &str = "터널·지하 구간";
-const PLATFORM_RAISED: &str = "새 승강장 자리가 다리 위";
+const NOT_MAIN_LINE: &str = "본선 선로 종류가 바뀌는 구간";
 const AT_EDGE: &str = "지도 경계에 걸림";
 const SEVERAL_TRACKS: &str = "승강장 선로가 둘 이상 — 이 단계에서 만들지 않음";
 const OTHER_MAIN: &str = "연속 4선: 이웃 역 정차 선로가 같은 본선이 아님";
@@ -123,6 +123,10 @@ pub(super) struct Stop {
     pub platform: Option<Line>,
 }
 
+/// A point (Mercator) of something new, and the level class of the main
+/// track beside it.
+type Levelled = ((f64, f64), i8);
+
 /// A passing loop or siding and its platforms, ready to be added to the OSM data.
 #[derive(Debug, Clone)]
 pub(super) struct Plan {
@@ -133,8 +137,9 @@ pub(super) struct Plan {
     /// Points of the loop between the switches.
     pub track: Line,
     /// For each stretch of the loop from switch to switch through `track`,
-    /// the layer of the bridge it crosses beside the main track's, if any.
-    pub bridges: Vec<Option<i32>>,
+    /// the level of the main track beside it: on a bridge, in a tunnel or
+    /// on the ground.
+    pub levels: Vec<Vertical>,
     /// The ground it takes, S-curves included.
     pub path: Line,
     /// Trains run on the loop the way the main track's points are ordered.
@@ -307,43 +312,45 @@ impl Site<'_> {
         if self.places.len() > 1 && main.junctions.iter().any(|&j| j > s0 && j < s1) {
             return Err(PAST_SWITCH.into());
         }
-        if !along(s0, s1).all(|d| buildable(main, d)) {
-            return Err(UNDERGROUND.into());
+        if !along(s0, s1).all(|d| main.attrs_at(d).is_main_line()) {
+            return Err(NOT_MAIN_LINE.into());
         }
         let length = train / 2.0;
         let middles: Vec<Option<f64>> = self.places.iter().map(|p| p.new_platform.then_some((p.extent.0 + p.extent.1) / 2.0)).collect();
-        if middles.iter().flatten().any(|&m| along(m - length, m + length).any(|d| bridge(main, d).is_some())) {
-            return Err(PLATFORM_RAISED.into());
-        }
         let offset = |d: f64| how.offset * ease((d - s0) / run) * ease((s1 - d) / run);
         let place = |d: f64| beside(geom, d, how.side, offset(d));
         let inner = || along(s0, s1).filter(|&d| d > s0 && d < s1);
         let path: Line = inner().map(place).collect();
-        // Other tracks and platforms may pass under the new track's bridges.
-        let on_ground: Line = inner().filter(|&d| bridge(main, d).is_none()).map(place).collect();
+        // Only tracks and platforms at the main track's level there are in
+        // the way: others pass over or under.
+        let levelled: Vec<Levelled> = inner().map(|d| (place(d), level(main, d).class)).collect();
         // A point on each S-curve keeps the straight line the import sees
         // from the switch on the main track's side of it.
         let into = (run / 2.0).min(CURVE_POINT_MAX);
-        let ends = bridge_ends(main, s0, s1);
+        let ends = level_ends(main, s0, s1);
         let spots = with_ends(std::iter::once(s0 + into).chain(along(s0 + run, s1 - run)).chain([s1 - into]), &ends);
         let track: Line = spots.iter().map(|&d| place(d)).collect();
-        let bridges = std::iter::once(s0).chain(spots).chain([s1]).collect::<Vec<f64>>()
-            .windows(2).map(|w| bridge(main, (w[0] + w[1]) / 2.0)).collect();
-        let platforms: Vec<Option<Line>> = middles.iter().map(|m| m.map(|m| platform_ring(geom, (m - length, m + length), how))).collect();
-        let rings: Vec<&[(f64, f64)]> = platforms.iter().flatten().map(Vec::as_slice).collect();
-        if !path.iter().chain(rings.iter().copied().flatten()).all(|&p| inside(self.inputs.extras.area, p)) {
+        let levels = std::iter::once(s0).chain(spots).chain([s1]).collect::<Vec<f64>>()
+            .windows(2).map(|w| level(main, (w[0] + w[1]) / 2.0)).collect();
+        let platforms: Vec<Option<(Line, i8)>> = middles.iter()
+            .map(|m| m.map(|m| (platform_ring(geom, (m - length, m + length), how), level(main, m).class)))
+            .collect();
+        let rings: Vec<(&[(f64, f64)], i8)> = platforms.iter().flatten().map(|(r, class)| (r.as_slice(), *class)).collect();
+        if !path.iter().chain(rings.iter().flat_map(|r| r.0)).all(|&p| inside(self.inputs.extras.area, p)) {
             return Err(AT_EDGE.into());
         }
         let net = self.inputs.net;
-        if !clear_of_tracks(net, Some(self.main), &on_ground, TRACK_CLEAR, geom.scale) || !rings.iter().all(|r| clear_of_tracks(net, None, r, PLATFORM_CLEAR, geom.scale)) {
+        let ring_points = |&(ring, class): &(&[(f64, f64)], i8)| ring.iter().map(|&p| (p, class)).collect::<Vec<Levelled>>();
+        if !clear_of_tracks(net, Some(self.main), &levelled, TRACK_CLEAR, geom.scale) || !rings.iter().all(|r| clear_of_tracks(net, None, &ring_points(r), PLATFORM_CLEAR, geom.scale)) {
             return Err(NO_ROOM_TRACKS.into());
         }
-        if !clear_of_platforms(self.inputs.features, &on_ground, &rings, geom.scale) {
+        if !clear_of_platforms(self.inputs.features, &levelled, &rings, geom.scale) {
             return Err(NO_ROOM_PLATFORMS.into());
         }
         let corridor = along(s0 - CORRIDOR_PAD, s1 + CORRIDOR_PAD).map(|d| geom.point_at(d)).collect();
-        let bounds = bbox(path.iter().chain(rings.iter().copied().flatten()).copied(), TRACK_CLEAR / geom.scale);
+        let bounds = bbox(path.iter().chain(rings.iter().flat_map(|r| r.0)).copied(), TRACK_CLEAR / geom.scale);
         let mut stops: Vec<(f64, Stop)> = self.places.iter().zip(platforms).map(|(p, platform)| {
+            let platform = platform.map(|(ring, _)| ring);
             let stop = Stop { station: p.name.to_string(), at: lat_lon(p.centre), toward: p.toward.clone(), platform };
             (p.extent.0, stop)
         }).collect();
@@ -353,7 +360,7 @@ impl Site<'_> {
             switches,
             bounds,
             track,
-            bridges,
+            levels,
             path,
             forward: how.forward,
             main: corridor,
@@ -379,7 +386,7 @@ fn transition(offset: f64) -> f64 {
 }
 
 /// The side (±1, as `beside` takes it) of route `ri` at `d` where the
-/// nearest other ground-level rail track runs alongside, if one does.
+/// nearest other main-line track at its level runs alongside, if one does.
 fn inner_side(net: &Network, ri: usize, d: f64) -> Option<i8> {
     let geom = &net.routes[ri].geom;
     let p = geom.point_at(d);
@@ -387,7 +394,7 @@ fn inner_side(net: &Network, ri: usize, d: f64) -> Option<i8> {
     net.grid.query((p.0 - pad, p.1 - pad, p.0 + pad, p.1 + pad)).into_iter()
         .filter(|&(oi, _)| oi != ri)
         .map(|(oi, seg)| (oi, net.routes[oi].geom.project_seg(p, seg)))
-        .filter(|(oi, proj)| proj.offset < OTHER_MAIN_REACH && at_ground(&net.routes[*oi], proj.along))
+        .filter(|(oi, proj)| proj.offset < OTHER_MAIN_REACH && at_level(&net.routes[*oi], proj.along, level(&net.routes[ri], d).class))
         .min_by(|a, b| a.1.offset.total_cmp(&b.1.offset))
         .map(|(oi, proj)| side_of(geom, d, net.routes[oi].geom.point_at(proj.along)))
 }
@@ -485,33 +492,23 @@ fn bends(geom: &RouteGeom, k: usize) -> bool {
     dot(unit(a, b), unit(b, c)) < NODE_TURN_DEG.to_radians().cos()
 }
 
-fn at_ground(route: &RouteInfo, d: f64) -> bool {
+/// The route at `d` is a main-line track at level `class`.
+fn at_level(route: &RouteInfo, d: f64, class: i8) -> bool {
     let attrs = route.attrs_at(d);
-    attrs.vertical.class == 0 && attrs.is_main_line()
+    attrs.vertical.class == class && attrs.is_main_line()
 }
 
-/// A new track may run beside the route at `d`: it is a railway on the
-/// ground or on a bridge.
-fn buildable(route: &RouteInfo, d: f64) -> bool {
-    let attrs = route.attrs_at(d);
-    attrs.vertical.class >= 0 && attrs.is_main_line()
+/// The level of the route at `d`.
+fn level(route: &RouteInfo, d: f64) -> Vertical {
+    route.attrs_at(d).vertical
 }
 
-/// The layer of the bridge the route crosses at `d`, if it does.
-fn bridge(route: &RouteInfo, d: f64) -> Option<i32> {
-    raised(route.attrs_at(d))
-}
-
-/// The layer of the bridge a stretch of track with `attrs` lies on, if any.
-fn raised(attrs: &PointAttrs) -> Option<i32> {
-    (attrs.vertical.class > 0).then(|| attrs.vertical.value.unwrap_or(1))
-}
-
-/// Distances (m) between `a` and `b` where the route goes onto or off a bridge.
-fn bridge_ends(route: &RouteInfo, a: f64, b: f64) -> Vec<f64> {
+/// Distances (m) between `a` and `b` where the route changes level: onto or
+/// off a bridge, into or out of a tunnel.
+fn level_ends(route: &RouteInfo, a: f64, b: f64) -> Vec<f64> {
     let cum = &route.geom.cum;
     route.attrs.windows(2).enumerate()
-        .filter(|(_, w)| raised(&w[0]) != raised(&w[1]))
+        .filter(|(_, w)| w[0].vertical != w[1].vertical)
         .filter_map(|(i, _)| cum.get(i + 1).copied())
         .filter(|&d| d > a && d < b)
         .collect()
@@ -540,28 +537,29 @@ fn sides(inputs: &Inputs, main: &RouteInfo, through: &[&Stretch]) -> [i8; 2] {
 
 /// No ground-level track but `skip` comes within `clear` (m) of the points,
 /// where Mercator distances shrink by `scale` to ground.
-fn clear_of_tracks(net: &Network, skip: Option<usize>, pts: &[(f64, f64)], clear: f64, scale: f64) -> bool {
-    pts.iter().all(|&p| {
+fn clear_of_tracks(net: &Network, skip: Option<usize>, pts: &[Levelled], clear: f64, scale: f64) -> bool {
+    pts.iter().all(|&(p, class)| {
         let pad = clear / scale;
         net.grid.query((p.0 - pad, p.1 - pad, p.0 + pad, p.1 + pad)).into_iter().all(|(oi, seg)| {
             let route = &net.routes[oi];
             let proj = route.geom.project_seg(p, seg);
-            Some(oi) == skip || proj.offset >= clear || route.attrs_at(proj.along).vertical.class != 0
+            Some(oi) == skip || proj.offset >= clear || route.attrs_at(proj.along).vertical.class != class
         })
     })
 }
 
-/// No platform at ground level touches the new loop or overlaps a new platform.
-fn clear_of_platforms(features: &Features, track: &[(f64, f64)], platforms: &[&[(f64, f64)]], scale: f64) -> bool {
-    let area = bbox(track.iter().chain(platforms.iter().copied().flatten()).copied(), TRACK_CLEAR / scale);
+/// No platform at the same level touches the new loop or overlaps a new
+/// platform. A platform without a level of its own is taken as on the ground.
+fn clear_of_platforms(features: &Features, track: &[Levelled], platforms: &[(&[(f64, f64)], i8)], scale: f64) -> bool {
+    let area = bbox(track.iter().map(|t| t.0).chain(platforms.iter().flat_map(|r| r.0).copied()), TRACK_CLEAR / scale);
     let near = |part: &[(f64, f64)]| part.iter().any(|q| q.0 > area.0 && q.0 < area.2 && q.1 > area.1 && q.1 < area.3);
     features.platforms.iter()
-        .filter(|f| f.vertical.is_none_or(|v| v.class == 0))
-        .flat_map(|f| f.parts.iter().map(move |part| (f.is_area, part)))
-        .filter(|(_, part)| near(part))
-        .all(|(is_area, part)| {
-            let touches = track.iter().any(|&p| (is_area && point_in_ring(p, part)) || point_polyline_dist(p, part) * scale < PLATFORM_CLEAR);
-            let overlaps = platforms.iter().any(|platform| part.iter().any(|&q| point_in_ring(q, platform))
+        .flat_map(|f| f.parts.iter().map(move |part| (f.is_area, f.vertical.map_or(0, |v| v.class), part)))
+        .filter(|(_, _, part)| near(part))
+        .all(|(is_area, class, part)| {
+            let touches = track.iter().filter(|t| t.1 == class)
+                .any(|&(p, _)| (is_area && point_in_ring(p, part)) || point_polyline_dist(p, part) * scale < PLATFORM_CLEAR);
+            let overlaps = platforms.iter().filter(|r| r.1 == class).any(|&(platform, _)| part.iter().any(|&q| point_in_ring(q, platform))
                 || (is_area && platform.iter().any(|&p| point_in_ring(p, part))));
             !touches && !overlaps
         })

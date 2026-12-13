@@ -1,7 +1,7 @@
 //! Planned facilities as OSM data: each plan's switches become nodes added
 //! to the main track's ways, its loop new ways between them (one for each
-//! bridge it crosses and each stretch between) and each platform of its
-//! own a new area. The data is then imported again
+//! bridge or tunnel it runs through and each stretch between) and each
+//! platform of its own a new area. The data is then imported again
 //! as if OSM had them, so the new tracks get the same junctions, platforms,
 //! stations and signals.
 //! Only the copy in memory changes, so importing again adds nothing twice.
@@ -12,6 +12,7 @@ use serde_json::{json, Map, Value};
 
 use crate::geo::mercator_to_latlon;
 
+use super::super::catalog::Vertical;
 use super::construction::{Plan, Switch};
 
 /// First id of the OSM nodes and ways added here, below those clipping adds.
@@ -20,8 +21,13 @@ pub(super) const FIRST_ID: u64 = 0xFFFF_FFFE_0000_0000;
 /// level, speed or direction.
 const KEPT_TAGS: [&str; 6] = ["railway", "usage", "gauge", "electrified", "voltage", "frequency"];
 const DIRECTION_TAG: &str = "railway:preferred_direction";
-const PLATFORM_TAGS: [(&str, &str); 3] = [("railway", "platform"), ("public_transport", "platform"), ("train", "yes")];
+const PLATFORM_TAGS: [(&str, &str); 2] = [("railway", "platform"), ("public_transport", "platform")];
+/// `railway` values a platform names its mode by (`light_rail=yes`, ...);
+/// any other is served by trains (`train=yes`).
+const OWN_MODES: [&str; 4] = ["light_rail", "subway", "monorail", "tram"];
+const TRAIN_MODE: &str = "train";
 const BRIDGE_TAG: &str = "bridge";
+const TUNNEL_TAG: &str = "tunnel";
 const LAYER_TAG: &str = "layer";
 
 /// The OSM data with every plan added.
@@ -41,14 +47,14 @@ pub(super) fn with_plans(data: &Value, plans: &[Plan]) -> Value {
         });
         let track = new_nodes(&plan.track, &mut ids, &mut added);
         let way: Vec<u64> = std::iter::once(ends[0]).chain(track).chain([ends[1]]).collect();
-        for (nodes, layer) in stretches(&way, &plan.bridges) {
-            added.push(json!({ "type": "way", "id": ids.next(), "nodes": nodes, "tags": on_bridge(&tags, layer) }));
+        for (nodes, level) in stretches(&way, &plan.levels) {
+            added.push(json!({ "type": "way", "id": ids.next(), "nodes": nodes, "tags": at_level(&tags, level) }));
         }
+        let platform_tags = platform_tags(&tags);
         for platform in plan.platforms() {
             let mut outline = new_nodes(&platform[..platform.len() - 1], &mut ids, &mut added);
             outline.push(outline[0]);
-            let tags: Map<String, Value> = PLATFORM_TAGS.iter().map(|(k, v)| ((*k).to_string(), json!(v))).collect();
-            added.push(json!({ "type": "way", "id": ids.next(), "nodes": outline, "tags": tags }));
+            added.push(json!({ "type": "way", "id": ids.next(), "nodes": outline, "tags": platform_tags }));
         }
     }
     for e in elements.iter_mut() {
@@ -83,25 +89,37 @@ fn loop_tags(elements: &[Value], sw: Switch, forward: bool) -> Map<String, Value
     tags
 }
 
-/// The way `nodes` cut where `bridges`, one per pair of consecutive nodes,
+/// A new platform's tags: served by the mode of the track it is for.
+fn platform_tags(track: &Map<String, Value>) -> Map<String, Value> {
+    let railway = track.get("railway").and_then(Value::as_str).unwrap_or_default();
+    let mode = OWN_MODES.iter().find(|&&m| m == railway).copied().unwrap_or(TRAIN_MODE);
+    PLATFORM_TAGS.iter().chain([&(mode, "yes")]).map(|(k, v)| ((*k).to_string(), json!(v))).collect()
+}
+
+/// The way `nodes` cut where `levels`, one per pair of consecutive nodes,
 /// changes: each stretch's nodes, the first sharing the last of the one
-/// before, and the layer of its bridge, if any.
-fn stretches(nodes: &[u64], bridges: &[Option<i32>]) -> Vec<(Vec<u64>, Option<i32>)> {
-    let mut out: Vec<(Vec<u64>, Option<i32>)> = Vec::new();
-    for (pair, &layer) in nodes.windows(2).zip(bridges) {
+/// before, and its level.
+fn stretches(nodes: &[u64], levels: &[Vertical]) -> Vec<(Vec<u64>, Vertical)> {
+    let mut out: Vec<(Vec<u64>, Vertical)> = Vec::new();
+    for (pair, &level) in nodes.windows(2).zip(levels) {
         match out.last_mut() {
-            Some((run, last)) if *last == layer => run.push(pair[1]),
-            _ => out.push((pair.to_vec(), layer)),
+            Some((run, last)) if *last == level => run.push(pair[1]),
+            _ => out.push((pair.to_vec(), level)),
         }
     }
     out
 }
 
-/// `tags` with a bridge at `layer`, where there is one.
-fn on_bridge(tags: &Map<String, Value>, layer: Option<i32>) -> Map<String, Value> {
+/// `tags` with the tags that put a way at `level`: on a bridge, in a tunnel,
+/// at its layer.
+fn at_level(tags: &Map<String, Value>, level: Vertical) -> Map<String, Value> {
     let mut tags = tags.clone();
-    if let Some(layer) = layer {
-        tags.insert(BRIDGE_TAG.into(), json!("yes"));
+    match level.class {
+        c if c > 0 => { tags.insert(BRIDGE_TAG.into(), json!("yes")); }
+        c if c < 0 => { tags.insert(TUNNEL_TAG.into(), json!("yes")); }
+        _ => {}
+    }
+    if let Some(layer) = level.value {
         tags.insert(LAYER_TAG.into(), json!(layer.to_string()));
     }
     tags
@@ -134,6 +152,7 @@ fn split_edges(e: &mut Value, switches: &HashMap<(u64, u64), Vec<(f64, u64)>>) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::features::vertical_of;
     use super::*;
 
     fn switch(edge: (u64, u64), d: f64) -> Switch {
@@ -153,12 +172,33 @@ mod tests {
 
     #[test]
     fn the_loop_is_cut_where_it_goes_onto_and_off_a_bridge() {
-        let parts = stretches(&[1, 2, 3, 4, 5], &[None, Some(1), Some(1), None]);
-        assert_eq!(parts, vec![(vec![1, 2], None), (vec![2, 3, 4], Some(1)), (vec![4, 5], None)]);
-        let tags = on_bridge(&Map::new(), Some(1));
-        assert_eq!(tags.get(BRIDGE_TAG), Some(&json!("yes")));
-        assert_eq!(tags.get(LAYER_TAG), Some(&json!("1")));
-        assert!(on_bridge(&Map::new(), None).is_empty());
+        let (ground, bridge) = (Vertical::default(), Vertical::new(Some(1), false, true));
+        let parts = stretches(&[1, 2, 3, 4, 5], &[ground, bridge, bridge, ground]);
+        assert_eq!(parts, vec![(vec![1, 2], ground), (vec![2, 3, 4], bridge), (vec![4, 5], ground)]);
+        assert!(at_level(&Map::new(), ground).is_empty());
+    }
+
+    #[test]
+    fn the_loop_is_at_the_main_tracks_level_however_that_was_tagged() {
+        let levels = [
+            Vertical::new(Some(1), false, true),
+            Vertical::new(None, false, true),
+            Vertical::new(Some(-2), true, false),
+            Vertical::new(None, true, false),
+            Vertical::new(Some(1), false, false),
+            Vertical::new(Some(-1), false, false),
+        ];
+        for level in levels {
+            assert_eq!(vertical_of(&Value::Object(at_level(&Map::new(), level))), level);
+        }
+    }
+
+    #[test]
+    fn a_new_platform_serves_the_mode_of_its_track() {
+        let mode = |railway: &str| platform_tags(&Map::from_iter([("railway".to_string(), json!(railway))]));
+        assert_eq!(mode("rail").get(TRAIN_MODE), Some(&json!("yes")));
+        assert_eq!(mode("light_rail").get("light_rail"), Some(&json!("yes")));
+        assert!(!mode("light_rail").contains_key(TRAIN_MODE));
     }
 
     #[test]
