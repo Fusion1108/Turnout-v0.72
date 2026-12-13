@@ -6,13 +6,14 @@
 //! switches. A siding lies on the outer side of its main track, just past an
 //! outer platform there (which then serves both, as an island) or else with a
 //! new platform of its own. Nothing existing moves: the two switches are new
-//! points on straight parts of the main track. A plan is refused, with the
-//! reason, where other tracks or platforms leave no room.
+//! points on straight parts of the main track. Where the main track crosses
+//! a bridge, the new track gets a bridge of its own beside it. A plan is
+//! refused, with the reason, where other tracks or platforms leave no room.
 
 use super::super::catalog::Category;
 use super::super::features::Features;
 use super::super::geometry::{bbox, dist, point_in_ring, point_polyline_dist, RouteGeom};
-use super::super::network::{Network, RouteInfo};
+use super::super::network::{Network, PointAttrs, RouteInfo};
 use super::super::platforms::{Source, Stretch};
 use super::super::signals::keep_right;
 use super::super::MIN_SEGMENT;
@@ -40,9 +41,9 @@ const SWITCH_STEP: f64 = 5.0;
 /// How straight the main track runs at a switch is read this far (m) to either side.
 const STRAIGHT_REACH: f64 = 50.0;
 /// The most the main track may turn (degrees) across `2 × STRAIGHT_REACH`
-/// at a new switch (a radius of about 1900 m). Whether its speed holds is
-/// checked on the built tracks.
-const MAX_BEND_DEG: f64 = 3.0;
+/// at a new switch (a radius of about 950 m, as wide as the template's
+/// switch curve). Whether its speed holds is checked on the built tracks.
+const MAX_BEND_DEG: f64 = 6.0;
 /// A new switch keeps this far (m), where it can, from a point where the
 /// main track bends by more than `NODE_TURN_DEG`: the game draws the track
 /// as a curve through its points, and a new point close to a bend sharpens
@@ -62,6 +63,11 @@ const TRACK_CLEAR: f64 = 4.0;
 /// From a track's centre line to its platform's edge (m), and the new platform's width.
 const PLATFORM_GAP: f64 = 1.7;
 const PLATFORM_WIDTH: f64 = 3.0;
+/// Width (m) taken for a platform OSM draws only by its edge: a wide side platform.
+const EDGE_PLATFORM_WIDTH: f64 = 5.0;
+/// A point of the new track closer than this (m) to where a bridge starts or
+/// ends gives way to a point there.
+const BRIDGE_END_GAP: f64 = 5.0;
 /// Platforms keep this far (m) from the loop's centre line, and tracks from the new platform.
 const PLATFORM_CLEAR: f64 = 1.5;
 /// 2-Bypass's switch curve: its loop moves this far (m) aside over this
@@ -81,10 +87,10 @@ pub(super) const NO_ROOM_TRACKS: &str = "공간 부족 (다른 선로)";
 pub(super) const NO_ROOM_PLATFORMS: &str = "공간 부족 (기존 승강장)";
 const NO_SWITCH_PLACE: &str = "본선 급곡선 구간이라 분기 자리 없음";
 const NEAR_JUNCTION: &str = "기존 분기와 겹침";
-const NOT_AT_GROUND: &str = "다리·터널 구간 (구조물 폭이 넓다고 가정하지 않음)";
+const UNDERGROUND: &str = "터널·지하 구간";
+const PLATFORM_RAISED: &str = "새 승강장 자리가 다리 위";
 const AT_EDGE: &str = "지도 경계에 걸림";
 const SEVERAL_TRACKS: &str = "승강장 선로가 둘 이상 — 이 단계에서 만들지 않음";
-const EDGE_ONLY: &str = "바깥 승강장의 폭을 알 수 없음 (승강장 가장자리 선만 있음)";
 
 /// A new switch: a point added between two consecutive OSM nodes of the main track.
 #[derive(Debug, Clone, Copy)]
@@ -108,6 +114,9 @@ pub(super) struct Plan {
     pub switches: [Switch; 2],
     /// Points of the loop between the switches.
     pub track: Line,
+    /// For each stretch of the loop from switch to switch through `track`,
+    /// the layer of the bridge it crosses beside the main track's, if any.
+    pub bridges: Vec<Option<i32>>,
     /// The ground it takes, S-curves included.
     pub path: Line,
     /// Closed outline of the new platform, none where it shares the
@@ -169,7 +178,7 @@ pub(super) fn plan_siding(inputs: &Inputs, name: &str, centre: (f64, f64), towar
     let main = &inputs.net.routes[stop.route];
     let middle = (stop.start + stop.end) / 2.0;
     let outer = -inner_side(inputs.net, stop.route, middle).unwrap_or_else(|| keep_right(dir, inputs.extras.settings.left_hand_traffic));
-    let beyond = platform_beyond(inputs, main, outer, platforms)?;
+    let beyond = platform_beyond(inputs, main, outer, platforms);
     let (offset, new_platform, extent) = match beyond {
         Some(Beyond { edge, span: (a, b) }) => (edge + PLATFORM_GAP, false, (stop.start.min(a), stop.end.max(b))),
         None => (LOOP_OFFSET, true, (stop.start, stop.end)),
@@ -219,18 +228,28 @@ impl Site<'_> {
         if main.junctions.iter().any(|&j| switches.iter().any(|sw| (j - sw.d).abs() < JUNCTION_CLEAR)) {
             return Err(NEAR_JUNCTION.into());
         }
-        if !along(s0, s1).all(|d| at_ground(main, d)) {
-            return Err(NOT_AT_GROUND.into());
+        if !along(s0, s1).all(|d| buildable(main, d)) {
+            return Err(UNDERGROUND.into());
+        }
+        let length = s.rail_platform_length_m / 2.0;
+        if how.new_platform && along(middle - length, middle + length).any(|d| bridge(main, d).is_some()) {
+            return Err(PLATFORM_RAISED.into());
         }
         let offset = |d: f64| how.offset * ease((d - s0) / run) * ease((s1 - d) / run);
-        let path: Line = along(s0, s1).filter(|&d| d > s0 && d < s1).map(|d| beside(geom, d, how.side, offset(d))).collect();
+        let place = |d: f64| beside(geom, d, how.side, offset(d));
+        let inner = || along(s0, s1).filter(|&d| d > s0 && d < s1);
+        let path: Line = inner().map(place).collect();
+        // Other tracks and platforms may pass under the new track's bridges.
+        let on_ground: Line = inner().filter(|&d| bridge(main, d).is_none()).map(place).collect();
         // A point on each S-curve keeps the straight line the import sees
         // from the switch on the main track's side of it.
         let into = (run / 2.0).min(CURVE_POINT_MAX);
-        let track: Line = std::iter::once(s0 + into).chain(along(s0 + run, s1 - run)).chain([s1 - into])
-            .map(|d| beside(geom, d, how.side, offset(d))).collect();
+        let ends = bridge_ends(main, s0, s1);
+        let spots = with_ends(std::iter::once(s0 + into).chain(along(s0 + run, s1 - run)).chain([s1 - into]), &ends);
+        let track: Line = spots.iter().map(|&d| place(d)).collect();
+        let bridges = std::iter::once(s0).chain(spots).chain([s1]).collect::<Vec<f64>>()
+            .windows(2).map(|w| bridge(main, (w[0] + w[1]) / 2.0)).collect();
         let platform = how.new_platform.then(|| {
-            let length = s.rail_platform_length_m / 2.0;
             let edge = |gap: f64| along(middle - length, middle + length).map(move |d| beside(geom, d, how.side, how.offset + gap));
             let mut ring: Line = edge(PLATFORM_GAP).collect();
             ring.extend(edge(PLATFORM_GAP + PLATFORM_WIDTH).collect::<Line>().into_iter().rev());
@@ -242,10 +261,10 @@ impl Site<'_> {
             return Err(AT_EDGE.into());
         }
         let net = self.inputs.net;
-        if !clear_of_tracks(net, Some(self.main), &path, TRACK_CLEAR, geom.scale) || !clear_of_tracks(net, None, ring, PLATFORM_CLEAR, geom.scale) {
+        if !clear_of_tracks(net, Some(self.main), &on_ground, TRACK_CLEAR, geom.scale) || !clear_of_tracks(net, None, ring, PLATFORM_CLEAR, geom.scale) {
             return Err(NO_ROOM_TRACKS.into());
         }
-        if !clear_of_platforms(self.inputs.features, &path, ring, geom.scale) {
+        if !clear_of_platforms(self.inputs.features, &on_ground, ring, geom.scale) {
             return Err(NO_ROOM_PLATFORMS.into());
         }
         let corridor = along(s0 - CORRIDOR_PAD, s1 + CORRIDOR_PAD).map(|d| geom.point_at(d)).collect();
@@ -256,6 +275,7 @@ impl Site<'_> {
             switches,
             bounds: bbox(path.iter().chain(ring).copied(), TRACK_CLEAR / geom.scale),
             track,
+            bridges,
             path,
             platform,
             forward: how.forward,
@@ -301,8 +321,8 @@ struct Beyond {
 }
 
 /// The station's platform beside the main track on `side`, if any. A
-/// platform known only by its edge has no far edge.
-fn platform_beyond(inputs: &Inputs, main: &RouteInfo, side: i8, platforms: &[&Stretch]) -> Result<Option<Beyond>, String> {
+/// platform known only by its edge is taken as wide as a wide side platform.
+fn platform_beyond(inputs: &Inputs, main: &RouteInfo, side: i8, platforms: &[&Stretch]) -> Option<Beyond> {
     let geom = &main.geom;
     let place = |q: (f64, f64)| geom.project_range(q, 0, geom.pts.len()).map(|p| (p.along, f64::from(side_of(geom, p.along, q) * side) * p.offset));
     let mut found: Option<Beyond> = None;
@@ -312,18 +332,17 @@ fn platform_beyond(inputs: &Inputs, main: &RouteInfo, side: i8, platforms: &[&St
                 let f = &inputs.features.platforms[i];
                 (f.parts.iter().flatten().copied().collect(), if f.is_area { 0.0 } else { PLATFORM_WIDTH / 2.0 })
             }
-            Source::Edge(i) => (inputs.features.edges[i].line.clone(), f64::NAN),
+            Source::Edge(i) => (inputs.features.edges[i].line.clone(), EDGE_PLATFORM_WIDTH),
             Source::Stop(_) => continue,
         };
         let placed: Vec<(f64, f64)> = pts.into_iter().filter_map(place).collect();
         let mean = placed.iter().map(|q| q.1).sum::<f64>() / placed.len().max(1) as f64;
         if mean <= 0.0 || mean > OTHER_MAIN_REACH { continue; }
-        if width.is_nan() { return Err(EDGE_ONLY.into()); }
         let edge = placed.iter().map(|q| q.1).fold(0.0, f64::max) + width;
         let span = placed.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.0), b.max(q.0)));
         found = Some(found.map_or(Beyond { edge, span }, |f| Beyond { edge: f.edge.max(edge), span: (f.span.0.min(span.0), f.span.1.max(span.1)) }));
     }
-    Ok(found)
+    found
 }
 
 /// Distances from `a` to `b`, `SAMPLE_STEP` apart, both ends included.
@@ -382,6 +401,40 @@ fn bends(geom: &RouteGeom, k: usize) -> bool {
 fn at_ground(route: &RouteInfo, d: f64) -> bool {
     let attrs = route.attrs_at(d);
     attrs.vertical.class == 0 && attrs.category == Category::Rail
+}
+
+/// A new track may run beside the route at `d`: it is a railway on the
+/// ground or on a bridge.
+fn buildable(route: &RouteInfo, d: f64) -> bool {
+    let attrs = route.attrs_at(d);
+    attrs.vertical.class >= 0 && attrs.category == Category::Rail
+}
+
+/// The layer of the bridge the route crosses at `d`, if it does.
+fn bridge(route: &RouteInfo, d: f64) -> Option<i32> {
+    raised(route.attrs_at(d))
+}
+
+/// The layer of the bridge a stretch of track with `attrs` lies on, if any.
+fn raised(attrs: &PointAttrs) -> Option<i32> {
+    (attrs.vertical.class > 0).then(|| attrs.vertical.value.unwrap_or(1))
+}
+
+/// Distances (m) between `a` and `b` where the route goes onto or off a bridge.
+fn bridge_ends(route: &RouteInfo, a: f64, b: f64) -> Vec<f64> {
+    let cum = &route.geom.cum;
+    route.attrs.windows(2).enumerate()
+        .filter(|(_, w)| raised(&w[0]) != raised(&w[1]))
+        .filter_map(|(i, _)| cum.get(i + 1).copied())
+        .filter(|&d| d > a && d < b)
+        .collect()
+}
+
+/// The distances `spots` with `ends` among them, dropping the spots too close to an end.
+fn with_ends(spots: impl Iterator<Item = f64>, ends: &[f64]) -> Vec<f64> {
+    let mut all: Vec<f64> = spots.filter(|&d| ends.iter().all(|&e| (d - e).abs() >= BRIDGE_END_GAP)).chain(ends.iter().copied()).collect();
+    all.sort_by(f64::total_cmp);
+    all
 }
 
 /// Sides to try: away from the station's own platform first.

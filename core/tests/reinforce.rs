@@ -498,3 +498,36 @@ fn a_station_that_lets_trains_overtake_gets_no_siding() {
     assert!(report.built.iter().all(|b| !b.starts_with("대피역")), "{:?}", report.built);
     assert!(station(report, "대피역").rows.iter().all(|r| r.plan == "그대로"), "{report:#?}");
 }
+
+/// `double_line_with_side_platforms` with both main tracks on a bridge from
+/// x = 3300 to 3400, beyond the platforms.
+fn double_line_with_a_bridge() -> String {
+    let mut el = Vec::new();
+    let on_bridge = json!({"railway": "rail", "maxspeed": "160", "bridge": "yes", "layer": "1"});
+    for (id, first, y) in [(1, 1000, 0.0), (2, 2000, 5.0)] {
+        let ids = line_nodes(&mut el, first, 0.0, 6000.0, y);
+        el.push(way(id, &ids[..=33], &rail()));
+        el.push(way(id + 10, &ids[33..=34], &on_bridge));
+        el.push(way(id + 20, &ids[34..], &rail()));
+    }
+    platform(&mut el, 50, 2800.0, 3200.0, -1.7, -4.7);
+    platform(&mut el, 51, 2800.0, 3200.0, 6.7, 9.7);
+    stop_area(&mut el, 60, &[50, 51], "측면역");
+    json!({"elements": el}).to_string()
+}
+
+fn raised_tracks(out: &ImportOutput) -> usize {
+    let file = NrclipFile::from_bytes(&out.bytes).expect("reads back");
+    file.collections.iter().flat_map(|c| &c.clips).flat_map(|c| &c.tracks).filter(|t| t.layer > 0).count()
+}
+
+#[test]
+fn a_siding_crosses_the_main_tracks_bridge_on_a_bridge_of_its_own() {
+    let json = double_line_with_a_bridge();
+    let out = import(&json, &building(false));
+    let report = out.report.reinforcement.as_ref().expect("analysis asked for");
+    assert_eq!(report.built.len(), 2, "{report:#?}");
+    assert!(raised_tracks(&out) > raised_tracks(&import(&json, &extras(true))), "the sidings have no bridge");
+    let (near, between) = crowding(&out);
+    assert!(near.is_empty() && between.is_empty(), "points near the main tracks {near:?}, between them {between:?}");
+}
