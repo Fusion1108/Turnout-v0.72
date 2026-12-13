@@ -34,6 +34,13 @@ const PROBE_BEYOND: f64 = 500.0;
 /// Where the first probes cannot tell the line's kind, as among the switches
 /// of a junction, it is read again this far (m) out.
 const PROBE_FURTHER: [f64; 2] = [750.0, 1000.0];
+/// A side read as one double-track line is read on for single track short of
+/// the next station, this many steps past the first probes (to 3 km): a
+/// station's loop may run on past its platforms. Lines parting at a junction
+/// are not, as one may be single.
+const NARROW_STEPS: u32 = 10;
+/// Step (m) between those readings; two single ones in a row make the side single.
+const NARROW_STEP: f64 = 250.0;
 /// Tracks this far (m) to either side of a probe belong to the line there.
 const PROBE_HALF_WIDTH: f64 = 30.0;
 /// Tracks this aligned with a probe's heading run along the line.
@@ -62,6 +69,14 @@ const BUILDINGS_UNCHECKED: &str = "건물 충돌 미검사";
 const UNNAMED: &str = "이름 없는 역";
 /// Where an undecided row points: no direction could be told.
 const UNKNOWN_TOWARD: &str = "방향 미상";
+/// Tracks of a line with a second double track beside the first.
+const FOUR_TRACKS: usize = 4;
+/// The second double track must run on this far (m) past both platform ends.
+const PARALLEL_BEYOND: f64 = 1000.0;
+/// Status of a direction whose faster trains have a track of their own.
+const STATUS_OWN_TRACK: &str = "추월 가능 (옆 선로로 통과)";
+/// Where a faster train stops when its way passes no platform.
+const NO_FAST_STOP: &str = "통과 경로에 승강장 없음 — RB와 같은 승강장";
 const NEW_SIGNALS: &str = "새 분기 앞 진입 신호·새 선로 출발 신호·일방통행 신호 추가, 이어지는 본선 신호 재배치 필요 (3단계에서 계산)";
 
 /// A station of the import as the analysis sees it.
@@ -99,6 +114,7 @@ enum End {
 #[derive(Debug, Clone, Copy)]
 struct Approach {
     route: usize,
+    along: f64,
     point: (f64, f64),
     outward: bool,
     inward: bool,
@@ -114,6 +130,8 @@ struct Look<'a> {
     need: f64,
     /// The next station along the tracks on side +1 and -1.
     towards: [String; 2],
+    /// How far (m) past the platforms the nearest of them is on each side.
+    next_gap: [f64; 2],
 }
 
 pub(super) fn analyse(inputs: &Inputs, g: &Graph, stations: &[Station], index: usize) -> StationAnalysis {
@@ -123,8 +141,10 @@ pub(super) fn analyse(inputs: &Inputs, g: &Graph, stations: &[Station], index: u
     let longest = platforms.iter().max_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start))).expect("a rail platform");
     let axis = inputs.net.routes[longest.route].geom.heading_at((longest.start + longest.end) / 2.0);
     let s = &inputs.extras.settings;
-    let mut look = Look { inputs, g, stations, index, platforms, axis, need: s.rail_platform_length_m + 2.0 * s.stop_margin_m, towards: Default::default() };
-    look.towards = [1, -1].map(|side| look.next_along(side));
+    let mut look = Look { inputs, g, stations, index, platforms, axis, need: s.rail_platform_length_m + 2.0 * s.stop_margin_m, towards: Default::default(), next_gap: [f64::INFINITY; 2] };
+    let next = [1, -1].map(|side| look.next_along(side));
+    look.next_gap = next.each_ref().map(|n| n.1);
+    look.towards = next.map(|n| n.0);
     look.run()
 }
 
@@ -222,9 +242,23 @@ impl Look<'_> {
         let further = PROBE_FURTHER.iter().map(|&beyond| {
             side_section(&self.approaches(self.platforms.iter().map(|p| self.end(p, s, beyond))))
         });
-        std::iter::once(side_section(first)).chain(further)
+        let kind = std::iter::once(side_section(first)).chain(further)
             .find(|&kind| kind != SECTION_UNCERTAIN)
-            .unwrap_or(SECTION_UNCERTAIN)
+            .unwrap_or(SECTION_UNCERTAIN);
+        let one_line = line_count(self.inputs.net, first) == 1;
+        if kind == SECTION_DOUBLE && one_line && self.narrows(s) { SECTION_SINGLE } else { kind }
+    }
+
+    /// Whether the line on side `s` turns single track before the next
+    /// station, read twice in a row.
+    fn narrows(&self, s: i8) -> bool {
+        let reach = self.next_gap[usize::from(s < 0)];
+        let kinds: Vec<&str> = (1..=NARROW_STEPS)
+            .map(|k| PROBE_BEYOND + NARROW_STEP * f64::from(k))
+            .take_while(|&beyond| beyond < reach)
+            .map(|beyond| side_section(&self.approaches(self.platforms.iter().map(|p| self.end(p, s, beyond)))))
+            .collect();
+        kinds.windows(2).any(|w| w.iter().all(|&k| k == SECTION_SINGLE))
     }
 
     /// The tracks of the line beside the probes `ends` on one side.
@@ -254,7 +288,7 @@ impl Look<'_> {
             fits.then(|| {
                 let sign = if along > 0.0 { 1 } else { -1 };
                 let (outward, inward) = self.running(oi, proj.along, sign);
-                Approach { route: oi, point: route.geom.point_at(proj.along), outward, inward }
+                Approach { route: oi, along: proj.along, point: route.geom.point_at(proj.along), outward, inward }
             })
         }).collect()
     }
@@ -265,6 +299,31 @@ impl Look<'_> {
     fn running(&self, oi: usize, along: f64, sign: i8) -> (bool, bool) {
         let dirs = local_directions(self.inputs.lines, oi, along, self.inputs.features);
         (dirs.contains(&sign), dirs.contains(&-sign))
+    }
+
+    /// A track of a second double line beside platform `p`, there and past
+    /// both of its ends, as the other pair of a four-track line: faster
+    /// trains pass on it without a loop. Read from the number of tracks, as
+    /// the ways four untagged tracks are worked cannot be told.
+    fn parallel_track(&self, p: &Stretch, dir: i8) -> Option<Approach> {
+        let mid = Pos { route: p.route, d: (p.start + p.end) / 2.0, dir };
+        let (ahead, ended_ahead) = self.g.straight_ahead(platform_end(p, dir, true), PARALLEL_BEYOND);
+        let (behind, ended_behind) = self.g.straight_ahead(platform_end(p, dir, false), PARALLEL_BEYOND);
+        if ended_ahead || ended_behind { return None; }
+        let four = [ahead, behind].into_iter().all(|at| self.tracks_beside(at).len() >= FOUR_TRACKS);
+        let beside = self.tracks_beside(mid);
+        if !four || beside.len() < FOUR_TRACKS { return None; }
+        let other = beside.iter().filter(|a| a.route != p.route);
+        let unserved = other.clone().find(|a| self.platforms.iter().all(|q| q.route != a.route));
+        unserved.or_else(|| other.clone().next()).copied()
+    }
+
+    /// The tracks beside a position, one per route.
+    fn tracks_beside(&self, at: Pos) -> Vec<Approach> {
+        let mut found = self.beside(at);
+        found.sort_unstable_by_key(|a| a.route);
+        found.dedup_by_key(|a| a.route);
+        found
     }
 
     /// Rows of the through platforms. Where double track meets single, trains
@@ -301,6 +360,18 @@ impl Look<'_> {
                 rb_stop: self.stop_text(p, *dir, &toward),
                 fast_path: self.way_text(legs),
                 fast_stop: self.fast_stop(legs),
+                ..base
+            });
+        }
+        if let Some((p, dir, track)) = checks.iter().filter(|(p, _, c)| fits(p, c))
+            .find_map(|(p, dir, _)| self.parallel_track(p, *dir).map(|t| (p, dir, t)))
+        {
+            let at = Pos { route: track.route, d: track.along, dir: 1 };
+            return self.kept(DirectionRow {
+                status: STATUS_OWN_TRACK.into(),
+                rb_stop: self.stop_text(p, *dir, &toward),
+                fast_path: self.place_text(at),
+                fast_stop: self.platforms.iter().find(|q| q.route == track.route).map_or_else(|| NO_FAST_STOP.into(), |q| self.label(q)),
                 ..base
             });
         }
@@ -479,19 +550,22 @@ impl Look<'_> {
     }
 
     /// The first other station on each way the tracks leaving side `s` part
-    /// into, nearest first, on tracks worked either way.
-    fn next_along(&self, s: i8) -> String {
+    /// into, nearest first, on tracks worked either way, and how far the
+    /// nearest is.
+    fn next_along(&self, s: i8) -> (String, f64) {
         let starts: Vec<Pos> = self.platforms.iter().map(|p| platform_end(p, self.route_dir(p, s), true)).collect();
         let mut found: Vec<(f64, usize)> = [1, -1].into_iter()
             .flat_map(|forward| self.first_stations(&self.g.search(&starts, forward, TOWARD_REACH, None).legs))
             .collect();
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let gap = found.first().map_or(f64::INFINITY, |f| f.0);
         let mut names: Vec<&str> = Vec::new();
         for (_, j) in found {
             let name = self.stations[j].name.as_str();
             if !names.contains(&name) { names.push(name); }
         }
-        if names.is_empty() { NO_NEXT_STATION.into() } else { names.iter().take(MAX_TOWARD_NAMES).copied().collect::<Vec<_>>().join(" / ") }
+        let text = if names.is_empty() { NO_NEXT_STATION.into() } else { names.iter().take(MAX_TOWARD_NAMES).copied().collect::<Vec<_>>().join(" / ") };
+        (text, gap)
     }
 
     /// Other stations a search reaches with no other station before them on
@@ -535,7 +609,10 @@ impl Look<'_> {
     }
 
     fn way_text(&self, legs: &[Leg]) -> String {
-        let Some(at) = middle(legs) else { return "-".into() };
+        middle(legs).map_or_else(|| "-".into(), |at| self.place_text(at))
+    }
+
+    fn place_text(&self, at: Pos) -> String {
         let (lat, lon) = lat_lon(point(self.inputs.net, at));
         match &self.inputs.net.routes[at.route].attrs_at(at.d).track_ref {
             Some(r) => format!("선로 {r} ({lat:.5}, {lon:.5})"),
@@ -546,7 +623,7 @@ impl Look<'_> {
     /// Where a fast train stopping here would stop: a platform on its own way, if any.
     fn fast_stop(&self, legs: &[Leg]) -> String {
         self.platforms.iter().find(|p| legs.iter().any(|l| l.route == p.route && l.from.min(l.to) < p.end && l.from.max(l.to) > p.start))
-            .map_or_else(|| "통과 경로에 승강장 없음 — RB와 같은 승강장".into(), |p| self.label(p))
+            .map_or_else(|| NO_FAST_STOP.into(), |p| self.label(p))
     }
 
     /// The signal state, and whether it falls short.

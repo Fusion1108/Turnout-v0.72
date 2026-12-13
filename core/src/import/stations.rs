@@ -26,6 +26,10 @@ const FLOOR_WIDTH: f32 = 10.0;
 const FLOOR_COLOR: u32 = 4_291_611_852;
 const FLOOR_DECAL_COLOR: u32 = 0xFFFF_FFFF;
 const SECONDS_PER_DAY: u64 = 86_400;
+/// The Korean word for station that ends a station's name, alone or before
+/// a qualifier such as a line's name.
+const STATION_WORD: &str = "역";
+const STATION_WORD_THEN: &str = "역 ";
 
 /// One station to write: its stretches and name tags.
 struct StationPlan {
@@ -295,10 +299,16 @@ fn same_station_name(a: Option<&Names>, b: Option<&Names>) -> bool {
         || before_comma(&b).is_some_and(|c| forms_a.iter().any(|x| related(x, c)))
 }
 
-/// A name with and without its trailing qualifier in brackets.
+/// A name with and without its trailing qualifier in brackets, each also
+/// without a Korean word for station and what follows it ("수원역 수인분당선").
 fn name_forms(name: &str) -> Vec<&str> {
     let bare = name.strip_suffix(')').and_then(|n| n.rfind(" (").map(|i| &name[..i]));
-    std::iter::once(name).chain(bare).collect()
+    let forms: Vec<&str> = std::iter::once(name).chain(bare).collect();
+    let without_station = forms.iter().filter_map(|&n| {
+        let stem = n.find(STATION_WORD_THEN).map(|i| &n[..i]).or_else(|| n.strip_suffix(STATION_WORD));
+        stem.filter(|s| !s.is_empty())
+    });
+    forms.iter().copied().chain(without_station).collect()
 }
 
 fn before_comma(name: &str) -> Option<&str> {
@@ -499,11 +509,15 @@ mod tests {
         assert!(same("Kongens Nytorv (M1+M2)", "Kongens Nytorv (M3)"));
         assert!(same("S Gesundbrunnen", "Gesundbrunnen"));
         assert!(same("Laeva (ajutine)", "Laeva"));
+        assert!(same("수원역 (지상)", "수원"));
+        assert!(same("수원역 수인분당선", "수원역 (지상)"));
     }
 
     #[test]
     fn names_sharing_only_a_town_do_not_match() {
         assert!(!same("Berlin, Antonplatz", "Berlin, Monbijouplatz"));
         assert!(!same("Hauptwache", "Konstablerwache"));
+        assert!(!same("수원시청역", "수원"));
+        assert!(!same("역곡", "곡"));
     }
 }
