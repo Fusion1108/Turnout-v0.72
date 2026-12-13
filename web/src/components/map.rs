@@ -371,7 +371,7 @@ pub fn Map(
                     return;
                 }
                 set_status.set("Fetching tracks...".into());
-                match crate::overpass::fetch_area((s, w, n, e), set_status).await {
+                match crate::overpass::fetch_area((s, w, n, e), false, set_status).await {
                     Ok(json) => {
                         // Discard stale response if a newer fetch was started
                         if stale() { return; }
@@ -516,8 +516,10 @@ pub fn Map(
     let on_name_confirm = Callback::new(move |name: String| {
         set_show_name_prompt.set(false);
         let Some((s, w, n, e)) = bbox.get_untracked() else { return };
-        // A preview of an earlier selection or source is fetched again.
-        let cached = cached_json.get_value().filter(|_| cached_bbox.get_value() == Some((s, w, n, e)));
+        let builds = create_stations.get_untracked() && reinforce.get_untracked() && !analysis_only.get_untracked();
+        // A preview of an earlier selection or source is fetched again, and
+        // so is the preview when building, which needs roads and water.
+        let cached = cached_json.get_value().filter(|_| !builds && cached_bbox.get_value() == Some((s, w, n, e)));
         let types = enabled_types.get_untracked();
         let speed = apply_speed_limits.get_untracked();
         let clip = clip_active.get_untracked();
@@ -531,6 +533,7 @@ pub fn Map(
                 .then(|| ReinforceOptions {
                     analysis_only: analysis_only.get_untracked(),
                     join_close_stations: join_close_stations.get_untracked(),
+                    roads_and_water: builds,
                 }),
             area: Some((s, w, n, e)),
             ..ImportExtras::default()
@@ -614,7 +617,8 @@ async fn do_import(s: f64, w: f64, n: f64, e: f64, name: &str, cached_json: Opti
         cached.to_string()
     } else {
         set_status.set("Fetching railway data...".into());
-        match crate::overpass::fetch_area((s, w, n, e), set_status).await {
+        let roads_and_water = extras.reinforce.is_some_and(|r| r.roads_and_water);
+        match crate::overpass::fetch_area((s, w, n, e), roads_and_water, set_status).await {
             Ok(j) => j,
             Err(err) => {
                 set_status.set(format!("받기 실패: {err}"));

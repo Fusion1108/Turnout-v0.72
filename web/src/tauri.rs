@@ -117,9 +117,10 @@ pub async fn pick_region_file() -> Result<Option<String>, String> {
     Ok(invoke("pick_region_file", &JsValue::NULL).await?.as_string())
 }
 
-pub async fn read_region_file(bbox: (f64, f64, f64, f64)) -> Result<Option<String>, String> {
+pub async fn read_region_file(bbox: (f64, f64, f64, f64), roads_and_water: bool) -> Result<Option<String>, String> {
     let args = js_sys::Object::new();
     set(&args, "bbox", build_bbox_args(Some(bbox)));
+    set(&args, "roadsAndWater", roads_and_water);
     Ok(invoke_obj("read_region_file", args).await?.as_string())
 }
 

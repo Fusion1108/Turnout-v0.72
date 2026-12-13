@@ -142,6 +142,13 @@ pub(super) fn segment_intersection(
     ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then_some((t, u))
 }
 
+/// Distance between segments `a0→a1` and `b0→b1`: 0 where they cross.
+pub(super) fn segment_dist(a0: (f64, f64), a1: (f64, f64), b0: (f64, f64), b1: (f64, f64)) -> f64 {
+    if segment_intersection(a0, a1, b0, b1).is_some() { return 0.0; }
+    [point_segment_dist(a0, b0, b1), point_segment_dist(a1, b0, b1), point_segment_dist(b0, a0, a1), point_segment_dist(b1, a0, a1)]
+        .into_iter().fold(f64::MAX, f64::min)
+}
+
 /// Bounding box `(min_x, min_y, max_x, max_y)` of points, grown by `pad`.
 pub(super) fn bbox(points: impl Iterator<Item = (f64, f64)>, pad: f64) -> (f64, f64, f64, f64) {
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);

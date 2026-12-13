@@ -1,13 +1,14 @@
 //! Stage 3, first part: where a passing loop goes at a single-track station
 //! that has none. The loop runs beside the main track as far as a train
 //! stopping there needs, bent along the real track, and leaves and rejoins it
-//! by S-curves as gentle as the template's switches. Nothing existing moves:
+//! by S-curves gentler than the template's switches. Nothing existing moves:
 //! the two switches are new points on straight parts of the main track. A
-//! plan is refused, with the reason, where the room is not there.
+//! plan is refused, with the reason, where the room is not there: other
+//! tracks, platforms, roads and water, or no data on roads and water.
 
 use super::super::catalog::Category;
-use super::super::features::Features;
-use super::super::geometry::{bbox, point_in_ring, point_polyline_dist, RouteGeom};
+use super::super::features::{Features, Obstacle, ObstacleKind};
+use super::super::geometry::{bbox, dist, lerp, point_in_ring, point_polyline_dist, point_segment_dist, segment_dist, segment_intersection, RouteGeom};
 use super::super::network::{Network, RouteInfo};
 use super::super::platforms::{Source, Stretch};
 use super::super::signals::keep_right;
@@ -17,9 +18,10 @@ use super::{inside, lat_lon, Inputs};
 
 /// Distance (m) of the loop from the main track: 2-Bypass's 2.5 m and 7.7 m tracks.
 const LOOP_OFFSET: f64 = 5.2;
-/// Length (m) of the S-curve between the main track and the loop. Its
-/// tightest radius, `TRANSITION² / (4 · LOOP_OFFSET)`, is about 1080 m, no
-/// tighter than 2-Bypass's switches (≈970–1040 m).
+/// Length (m) of the S-curve between the main track and the loop. As in
+/// 2-Bypass, the loop has no point on it: the game draws it from the switch
+/// to the loop's first point, and no point lies within the game's overlap
+/// distance (2 m) of the main track.
 const TRANSITION: f64 = 150.0;
 /// The straight part of the loop runs this much (m) past the stopping length at each end.
 const STRAIGHT_PAD: f64 = 20.0;
@@ -45,11 +47,25 @@ const PLATFORM_GAP: f64 = 1.7;
 const PLATFORM_WIDTH: f64 = 3.0;
 /// Platforms keep this far (m) from the loop's centre line, and tracks from the new platform.
 const PLATFORM_CLEAR: f64 = 1.5;
-/// Tight radius of the S-curve (m), for the report.
-pub(super) const LOOP_RADIUS: f64 = TRANSITION * TRANSITION / (4.0 * LOOP_OFFSET);
-/// The widest switch curve of 2-Bypass (m): the loop curves no tighter.
+/// 2-Bypass's switch curve: its loop moves this far (m) aside over this
+/// length (m), with a tightest radius of this (m) measured as the import does.
+const TEMPLATE_RISE: f64 = 4.7;
+const TEMPLATE_RUN: f64 = 99.0;
 const TEMPLATE_RADIUS: f64 = 1040.0;
+/// Tight radius of the S-curve (m), for the report: the template's, as a
+/// curve of the same shape tightens with its rise over the square of its run.
+pub(super) const LOOP_RADIUS: f64 = TEMPLATE_RADIUS * (TRANSITION / TEMPLATE_RUN) * (TRANSITION / TEMPLATE_RUN) * TEMPLATE_RISE / LOOP_OFFSET;
 const _: () = assert!(LOOP_RADIUS > TEMPLATE_RADIUS);
+/// How far (m) the centre lines of roads and of waterways or shores keep from the new track's.
+const ROAD_CLEAR: f64 = 6.0;
+const WATER_CLEAR: f64 = 3.0;
+/// A road or waterway the main track crosses may cross the loop this near (m)
+/// that crossing, as the level crossing or culvert is lengthened; the
+/// switches keep this far from it.
+const CROSSING_REACH: f64 = 20.0;
+/// A road or waterway ending this near (m) the main track meets it: OSM
+/// splits a way at a level crossing.
+const MEETING_SLACK: f64 = 1.0;
 
 /// Points in Mercator.
 pub(super) type Line = Vec<(f64, f64)>;
@@ -61,6 +77,8 @@ const NEAR_JUNCTION: &str = "기존 분기와 겹침";
 const NOT_AT_GROUND: &str = "다리·터널 구간 (구조물 폭이 넓다고 가정하지 않음)";
 const AT_EDGE: &str = "지도 경계에 걸림";
 const SEVERAL_TRACKS: &str = "승강장 선로가 둘 이상 — 이 단계에서 만들지 않음";
+const SWITCH_AT_CROSSING: &str = "분기가 건널목·물길에 걸림";
+const NO_OBSTACLE_DATA: &str = "도로·물 자료 없음 (없는 자료를 빈 땅으로 보지 않음)";
 
 /// A new switch: a point added between two consecutive OSM nodes of the main track.
 #[derive(Debug, Clone, Copy)]
@@ -81,6 +99,8 @@ pub(super) struct Plan {
     pub switches: [Switch; 2],
     /// Points of the loop between the switches.
     pub track: Line,
+    /// Roads and waterways the loop crosses beside the main track's crossing.
+    pub crossings: usize,
     /// Closed outline of the new platform.
     pub platform: Line,
     /// Trains run on the loop the way the main track's points are ordered.
@@ -125,20 +145,32 @@ pub(super) fn plan_loop(inputs: &Inputs, name: &str, centre: (f64, f64), through
     if !along(span.0, span.1).all(|d| at_ground(main, d)) {
         return Err(NOT_AT_GROUND.into());
     }
-    let layout = Layout { inputs, main: ri, span, middle };
-    let mut last = String::new();
+    let corridor: Line = along(span.0 - CORRIDOR_PAD, span.1 + CORRIDOR_PAD).map(|d| main.geom.point_at(d)).collect();
+    let layout = Layout { inputs, main: ri, span, middle, corridor: &corridor, switches: &switches };
+    let mut reasons: Vec<String> = Vec::new();
     for side in sides(inputs, main, through) {
         match layout.lay(side) {
-            Ok((track, platform)) => {
-                let bounds = bbox(track.iter().chain(&platform).copied(), TRACK_CLEAR / main.geom.scale);
+            Ok(laid) => {
+                let bounds = bbox(laid.path.iter().chain(&laid.platform).copied(), TRACK_CLEAR / main.geom.scale);
                 let forward = keep_right(-side, s.left_hand_traffic) == 1;
-                let corridor = along(span.0 - CORRIDOR_PAD, span.1 + CORRIDOR_PAD).map(|d| main.geom.point_at(d)).collect();
-                return Ok(Plan { station: name.to_string(), at: lat_lon(centre), switches, track, platform, forward, bounds, main: corridor, scale: main.geom.scale });
+                let Laid { track, platform, crossings, .. } = laid;
+                return Ok(Plan { station: name.to_string(), at: lat_lon(centre), switches, track, crossings, platform, forward, bounds, main: corridor, scale: main.geom.scale });
             }
-            Err(reason) => last = reason,
+            Err(reason) if !reasons.contains(&reason) => reasons.push(reason),
+            Err(_) => {}
         }
     }
-    Err(last)
+    Err(reasons.join(" / "))
+}
+
+/// A loop laid beside the main track.
+struct Laid {
+    /// Its points.
+    track: Line,
+    /// The ground it takes, S-curves included.
+    path: Line,
+    platform: Line,
+    crossings: usize,
 }
 
 /// The new loop's place beside one main track.
@@ -149,33 +181,100 @@ struct Layout<'a> {
     span: (f64, f64),
     /// Middle (m) of the stopping place along the main track.
     middle: f64,
+    /// The main track around the switches.
+    corridor: &'a [(f64, f64)],
+    switches: &'a [Switch; 2],
 }
 
 impl Layout<'_> {
     /// The loop and platform on `side` of the main track, if there is room.
-    fn lay(&self, side: i8) -> Result<(Line, Line), String> {
+    fn lay(&self, side: i8) -> Result<Laid, String> {
         let geom = &self.inputs.net.routes[self.main].geom;
         let (s0, s1) = self.span;
         let offset = |d: f64| LOOP_OFFSET * ease((d - s0) / TRANSITION) * ease((s1 - d) / TRANSITION);
-        let track: Vec<(f64, f64)> = along(s0, s1).filter(|&d| d > s0 && d < s1).map(|d| beside(geom, d, side, offset(d))).collect();
+        let path: Line = along(s0, s1).filter(|&d| d > s0 && d < s1).map(|d| beside(geom, d, side, offset(d))).collect();
+        let track: Line = along(s0 + TRANSITION, s1 - TRANSITION).map(|d| beside(geom, d, side, LOOP_OFFSET)).collect();
         let half = self.inputs.extras.settings.rail_platform_length_m / 2.0;
         let edge = |gap: f64| along(self.middle - half, self.middle + half).map(move |d| beside(geom, d, side, LOOP_OFFSET + gap));
         let mut platform: Vec<(f64, f64)> = edge(PLATFORM_GAP).collect();
         let outer: Vec<(f64, f64)> = edge(PLATFORM_GAP + PLATFORM_WIDTH).collect();
         platform.extend(outer.into_iter().rev());
         platform.push(platform[0]);
-        if !track.iter().chain(&platform).all(|&p| inside(self.inputs.extras.area, p)) {
+        if !path.iter().chain(&platform).all(|&p| inside(self.inputs.extras.area, p)) {
             return Err(AT_EDGE.into());
         }
         let net = self.inputs.net;
-        if !clear_of_tracks(net, Some(self.main), &track, TRACK_CLEAR, geom.scale) || !clear_of_tracks(net, None, &platform, PLATFORM_CLEAR, geom.scale) {
+        if !clear_of_tracks(net, Some(self.main), &path, TRACK_CLEAR, geom.scale) || !clear_of_tracks(net, None, &platform, PLATFORM_CLEAR, geom.scale) {
             return Err(NO_ROOM_TRACKS.into());
         }
-        if !clear_of_platforms(self.inputs.features, &track, &platform, geom.scale) {
+        if !clear_of_platforms(self.inputs.features, &path, &platform, geom.scale) {
             return Err(NO_ROOM_PLATFORMS.into());
         }
-        Ok((track, platform))
+        if !self.inputs.extras.reinforce.is_some_and(|r| r.roads_and_water) {
+            return Err(NO_OBSTACLE_DATA.into());
+        }
+        let crossings = self.crossings(&path, &platform, geom.scale)?;
+        Ok(Laid { track, path, platform, crossings })
     }
+
+    /// At how many places the loop crosses roads and waterways where the
+    /// main track crosses them too, or what it runs into.
+    fn crossings(&self, path: &[(f64, f64)], platform: &[(f64, f64)], scale: f64) -> Result<usize, String> {
+        let area = bbox(path.iter().chain(platform).copied(), CROSSING_REACH / scale);
+        let near = |&(a, b): &Segment| a.0.max(b.0) > area.0 && a.0.min(b.0) < area.2 && a.1.max(b.1) > area.1 && a.1.min(b.1) < area.3;
+        self.inputs.features.obstacles.iter()
+            .map(|o| (o, segments(&o.line).filter(near).collect::<Vec<_>>()))
+            .filter(|(_, segs)| !segs.is_empty())
+            .map(|(o, segs)| self.meets(o, &segs, path, platform, scale))
+            .try_fold(Vec::new(), |mut places: Line, met| {
+                let reach = CROSSING_REACH / scale;
+                for x in met? {
+                    if !places.iter().any(|&p| dist(p, x) < reach) { places.push(x); }
+                }
+                Ok(places)
+            })
+            .map(|places| places.len())
+    }
+
+    /// Where the main track crosses the segments `segs` of a road or
+    /// waterway that the loop crosses there too, or what it runs into.
+    fn meets(&self, o: &Obstacle, segs: &[Segment], path: &[(f64, f64)], platform: &[(f64, f64)], scale: f64) -> Result<Line, String> {
+        let (clear, kind) = match o.kind {
+            ObstacleKind::Road => (ROAD_CLEAR / scale, "도로"),
+            ObstacleKind::Water => (WATER_CLEAR / scale, "물·수로"),
+        };
+        let blocked = || format!("공간 부족 ({kind} {})", o.what);
+        let on_platform = segs.iter().any(|&(a, b)| point_in_ring(a, platform) || segments(platform).any(|(c, d)| segment_dist(a, b, c, d) < clear / 2.0));
+        if on_platform { return Err(format!("새 승강장 자리에 {kind} {}", o.what)); }
+        let hits: Vec<Segment> = segs.iter().flat_map(|&(a, b)| segments(path).filter(move |&(c, d)| segment_dist(a, b, c, d) < clear)).collect();
+        if hits.is_empty() { return Ok(Vec::new()); }
+        let slack = MEETING_SLACK / scale;
+        let level: Vec<(f64, f64)> = segs.iter()
+            .flat_map(|&(a, b)| segments(self.corridor).filter_map(move |(c, d)| meeting((a, b), (c, d), slack)))
+            .collect();
+        let reach = CROSSING_REACH / scale;
+        if level.iter().any(|&x| self.switches.iter().any(|sw| dist(x, sw.at) < reach)) {
+            return Err(SWITCH_AT_CROSSING.into());
+        }
+        if !hits.iter().all(|&(c, d)| level.iter().any(|&x| point_segment_dist(x, c, d) <= reach)) {
+            return Err(blocked());
+        }
+        Ok(level)
+    }
+}
+
+/// Two points in Mercator.
+type Segment = ((f64, f64), (f64, f64));
+
+/// Where segment `o` crosses segment `m`, or ends within `slack` of it.
+fn meeting((a, b): Segment, (c, d): Segment, slack: f64) -> Option<(f64, f64)> {
+    segment_intersection(a, b, c, d).map(|(t, _)| lerp(a, b, t))
+        .or_else(|| [a, b].into_iter().find(|&p| point_segment_dist(p, c, d) < slack))
+}
+
+/// The segments of a line.
+fn segments(line: &[(f64, f64)]) -> impl Iterator<Item = Segment> + '_ {
+    line.windows(2).map(|w| (w[0], w[1]))
 }
 
 /// Distances from `a` to `b`, `SAMPLE_STEP` apart, both ends included.

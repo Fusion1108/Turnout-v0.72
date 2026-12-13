@@ -1,6 +1,7 @@
 //! OSM features around the tracks: platforms, platform edges, stop positions,
-//! station names, `stop_area` relations, signals and level crossings, plus the
-//! per-node track attributes the station and signal planners need.
+//! station names, `stop_area` relations, signals and level crossings, roads
+//! and water a new track must keep clear of, plus the per-node track
+//! attributes the station and signal planners need.
 
 use std::collections::{HashMap, HashSet};
 
@@ -140,6 +141,22 @@ pub(super) struct StopArea {
     pub names: Names,
 }
 
+/// What a new track may not run into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ObstacleKind {
+    Road,
+    Water,
+}
+
+/// A road, waterway or the shore of a water area at ground level.
+#[derive(Debug, Clone)]
+pub(super) struct Obstacle {
+    pub kind: ObstacleKind,
+    /// Its OSM value, e.g. `footway` or `ditch`.
+    pub what: String,
+    pub line: Vec<(f64, f64)>,
+}
+
 /// A `railway=signal` with its facing relative to the way it sits on.
 #[derive(Debug, Clone)]
 pub(super) struct OsmSignal {
@@ -166,10 +183,15 @@ pub(super) struct Features {
     pub two_way_edges: HashSet<(u64, u64)>,
     /// Node pairs, as the way runs, of yards, sidings and spurs.
     pub service_edges: HashSet<(u64, u64)>,
+    /// Roads and water at ground level, when the data holds them.
+    pub obstacles: Vec<Obstacle>,
 }
 
 /// `service` values of track off the running lines.
 const SERVICE_TRACK: &[&str] = &["yard", "siding", "spur"];
+
+/// `highway` values that are no road on the ground.
+const NOT_ROADS: &[&str] = &["platform", "proposed", "construction", "abandoned", "razed", "disused"];
 
 /// Railway values that describe track; anything else on a way is not a track.
 const NON_TRACK_RAILWAY: &[&str] = &["platform", "platform_edge", "station", "halt", "stop", "tram_stop"];
@@ -262,6 +284,7 @@ pub(super) fn parse_features(json: &serde_json::Value, railway_types: &[String])
         let (_, tags) = raw.ways[&id];
         let coords = raw.way_coords(id);
         if coords.len() < 2 { continue; }
+        f.obstacles.extend(obstacle(tags, coords.clone()));
         if tag(tags, "railway") == Some("platform_edge") {
             f.edges.push(PlatformEdge {
                 element: ('w', id),
@@ -369,6 +392,23 @@ fn is_main_signal(tags: &serde_json::Value) -> bool {
     }))
 }
 
+/// Whether a way is a road or water at ground level: one on a bridge, in a
+/// tunnel or culvert, or on another layer passes a new track.
+fn obstacle(tags: &serde_json::Value, line: Vec<(f64, f64)>) -> Option<Obstacle> {
+    if vertical_of(tags).class != 0 { return None; }
+    let (kind, what) = match tag(tags, "highway") {
+        Some(h) if !NOT_ROADS.contains(&h) => (ObstacleKind::Road, h),
+        _ => (ObstacleKind::Water, water(tags)?),
+    };
+    Some(Obstacle { kind, what: what.to_string(), line })
+}
+
+/// The kind of water a way or relation is, if it is water.
+fn water(tags: &serde_json::Value) -> Option<&str> {
+    let area = || (tag(tags, "natural") == Some("water")).then(|| tag(tags, "water").unwrap_or("water"));
+    tag(tags, "waterway").or_else(area)
+}
+
 fn is_station_tags(tags: &serde_json::Value) -> bool {
     matches!(tag(tags, "railway"), Some("station" | "halt" | "tram_stop"))
         || tag(tags, "public_transport") == Some("station")
@@ -454,6 +494,13 @@ fn add_relation(f: &mut Features, raw: &Raw<'_>, e: &serde_json::Value) {
         if !parts.is_empty() {
             f.platforms.push(platform(('r', id), parts, true, tags));
         }
+    } else if water(tags).is_some() {
+        // The shores of a water area: its member ways, outer and inner.
+        f.obstacles.extend(members.iter()
+            .filter(|(k, _, _)| *k == 'w')
+            .map(|&(_, r, _)| raw.way_coords(r))
+            .filter(|c| c.len() >= 2)
+            .filter_map(|line| obstacle(tags, line)));
     }
 }
 

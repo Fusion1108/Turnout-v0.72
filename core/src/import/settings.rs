@@ -169,11 +169,14 @@ pub struct ReinforceOptions {
     /// Plan continuous four-track between stations closer than
     /// `joint_distance_m`, not only where their new loops would overlap.
     pub join_close_stations: bool,
+    /// The data holds the area's roads and water: without them nothing is
+    /// built, as missing data is not empty ground.
+    pub roads_and_water: bool,
 }
 
 impl Default for ReinforceOptions {
     fn default() -> Self {
-        Self { analysis_only: true, join_close_stations: false }
+        Self { analysis_only: true, join_close_stations: false, roads_and_water: false }
     }
 }
 

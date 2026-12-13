@@ -37,6 +37,12 @@ pub fn overpass_query(timeout: u32, bbox: (f64, f64, f64, f64)) -> String {
 }
 
 impl MapLayers {
+    /// These layers with roads and water, which building new tracks needs.
+    #[must_use]
+    pub fn with_roads_and_water(self) -> Self {
+        Self { roads: true, water: true, ..self }
+    }
+
     /// Select route and waterway member lists without expanding relations
     /// that can run far outside the area; water areas come with their rings.
     #[must_use]
