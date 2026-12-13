@@ -1,7 +1,8 @@
 //! Planned facilities as OSM data: each plan's switches become nodes added
 //! to the main track's ways, its loop a new way between them and its
-//! platform a new area. The data is then imported again as if OSM had them,
-//! so the new tracks get the same junctions, platforms, stations and signals.
+//! platform, if it has its own, a new area. The data is then imported again
+//! as if OSM had them, so the new tracks get the same junctions, platforms,
+//! stations and signals.
 //! Only the copy in memory changes, so importing again adds nothing twice.
 
 use std::collections::HashMap;
@@ -38,8 +39,8 @@ pub(super) fn with_plans(data: &Value, plans: &[Plan]) -> Value {
         let track = new_nodes(&plan.track, &mut ids, &mut added);
         let way: Vec<u64> = std::iter::once(ends[0]).chain(track).chain([ends[1]]).collect();
         added.push(json!({ "type": "way", "id": ids.next(), "nodes": way, "tags": tags }));
-        let ring = &plan.platform[..plan.platform.len() - 1];
-        let mut outline = new_nodes(ring, &mut ids, &mut added);
+        let Some(platform) = &plan.platform else { continue };
+        let mut outline = new_nodes(&platform[..platform.len() - 1], &mut ids, &mut added);
         outline.push(outline[0]);
         let tags: Map<String, Value> = PLATFORM_TAGS.iter().map(|(k, v)| ((*k).to_string(), json!(v))).collect();
         added.push(json!({ "type": "way", "id": ids.next(), "nodes": outline, "tags": tags }));

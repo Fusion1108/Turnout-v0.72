@@ -1,9 +1,9 @@
 //! Building the plans and checking them: the OSM data with the planned
 //! facilities is imported again, and each station is analysed afresh. A
-//! station that does not come out as planned (passing possible, one more
-//! platform track, no more unresolved single track around it, the main
-//! track's curves as wide as before in the game) loses its plan as a whole,
-//! and the rest are imported again without it.
+//! station or direction that does not come out as planned (passing or
+//! overtaking possible, one more platform track, no more unresolved single
+//! track around it, the main track's curves as wide as before in the game)
+//! loses its plan as a whole, and the rest are imported again without it.
 
 use serde_json::Value;
 
@@ -17,7 +17,8 @@ use super::super::ImportOutput;
 use super::construction::{Line, Plan, LOOP_RADIUS};
 use super::report::ReinforcementReport;
 use super::synthesis::with_plans;
-use super::{ground_gap, STATUS_NO_LOOP, STATUS_PASSING, UNNAMED};
+use super::report::DirectionRow;
+use super::{ground_gap, STATUS_NO_LOOP, STATUS_NO_OVERTAKING, STATUS_OVERTAKING, STATUS_PASSING, UNNAMED};
 
 /// Imports with the plans at most this many times, dropping the failed ones each time.
 const MAX_ROUNDS: usize = 3;
@@ -43,21 +44,32 @@ const BASIS_MODE: &str = "모드";
 const NOT_FOUND: &str = "건설 후 역을 다시 찾지 못함";
 const PLATFORM_ELSEWHERE: &str = "새 승강장이 이 역에 붙지 않음";
 const STILL_NO_PASSING: &str = "건설 후 다시 분석해도 교행 불가";
+const STILL_NO_OVERTAKING: &str = "건설 후 다시 분석해도 이 방향 추월 불가";
 const MORE_UNRESOLVED: &str = "건설 후 단선 교착 방지 미해결 구간이 늘어남";
 const MAIN_LOST: &str = "건설 후 본선을 다시 찾지 못함";
 const MAIN_SLOWER: &str = "본선 곡선이 급해져 속도가 떨어짐";
+const MORE_SLOWED: &str = "건설 후 평면교차 감속 구간이 늘어남";
 const IMPORT_FAILED: &str = "건설한 데이터를 가져오지 못함";
 const TOO_MANY_ROUNDS: &str = "검증 반복 한도 초과";
 const OVERLAPS: &str = "다른 역의 새 시설과 겹침";
 const BUILT_PLAN: &str = "교행선 1선·분기 2개·승강장 1개 자동 건설 (건설 후 다시 분석: 교행 가능)";
 const BUILT_TEMPLATE: &str = "Standard Island 간격 + 양끝 단선↔2선 분기 (2-Bypass 분기 모양 차용, 실제 선로 따라 휨)";
-const BUILT_REASONS: [&str; 2] = ["도로·물·건물 미검사 — 게임에서 건설 가능 여부 미확인", "본선은 단선 그대로라 방향 태그 없음 (교행선에만 방향 태그)"];
+const BUILT_SIDING: &str = "대피선 1선·분기 2개 자동 건설 (건설 후 다시 분석: 이 방향 추월 가능)";
+const BUILT_SIDING_PLATFORM: &str = " — 새 승강장 1개";
+const BUILT_SIDING_SHARED: &str = " — 바깥 기존 승강장을 섬식으로 함께 씀";
+const BUILT_SIDING_TEMPLATE: &str = "2-Bypass — 이 방향 부본선 1선과 분기 2개만 (실제 선로 따라 휨, 본선 바깥쪽)";
+const UNCHECKED: &str = "도로·물·건물 미검사 — 게임에서 건설 가능 여부 미확인";
+const LOOP_DIRECTION: &str = "본선은 단선 그대로라 방향 태그 없음 (교행선에만 방향 태그)";
+const SIDING_DIRECTION: &str = "대피선은 이 방향 본선의 진행 방향을 이어받음 (방향 태그)";
+const MODE: &str = "자동 건설 (단선 역 교행선·복선 역 대피선)";
 
 /// A station whose loop is not built, and why.
 #[derive(Debug, Clone)]
 pub(super) struct Refusal {
     pub station: String,
     pub at: (f64, f64),
+    /// Where the trains a refused siding was for head; none for a loop.
+    pub toward: Option<String>,
     pub reason: String,
 }
 
@@ -80,7 +92,7 @@ impl Plans {
 }
 
 fn refusal(p: &Plan, reason: &str) -> Refusal {
-    Refusal { station: p.station.clone(), at: p.at, reason: reason.to_string() }
+    Refusal { station: p.station.clone(), at: p.at, toward: p.toward.clone(), reason: reason.to_string() }
 }
 
 /// Build what `first`, the import of `json`, planned and check it, importing
@@ -99,7 +111,7 @@ pub(in super::super) fn build(
     let first_lines = game_lines(&first);
     for _ in 0..MAX_ROUNDS {
         if planned.is_empty() { break; }
-        on_progress("Building passing loops...");
+        on_progress("Building passing loops and sidings...");
         let out = match run(&with_plans(&data, &planned).to_string()) {
             Ok(out) => out,
             Err(e) => {
@@ -107,10 +119,11 @@ pub(in super::super) fn build(
                 break;
             }
         };
-        let after = Pass { report: out.report.reinforcement.clone().unwrap_or_default(), unresolved: &out.report.unresolved_single_track, lines: game_lines(&out) };
-        let was = Pass { report: before.clone(), unresolved: &first.report.unresolved_single_track, lines: first_lines.clone() };
-        let (held, failed): (Vec<_>, Vec<_>) = planned.into_iter()
-            .map(|p| { let r = check(&was, &after, &p); (p, r) })
+        let after = Pass { report: out.report.reinforcement.clone().unwrap_or_default(), unresolved: &out.report.unresolved_single_track, slowed: slowed(&out), lines: game_lines(&out) };
+        let was = Pass { report: before.clone(), unresolved: &first.report.unresolved_single_track, slowed: slowed(&first), lines: first_lines.clone() };
+        let added = |p: &Plan| planned.iter().filter(|q| q.station == p.station && q.at == p.at).count();
+        let checked: Vec<_> = planned.iter().map(|p| check(&was, &after, p, added(p))).collect();
+        let (held, failed): (Vec<_>, Vec<_>) = planned.into_iter().zip(checked)
             .partition(|(_, r)| r.is_ok());
         if failed.is_empty() {
             let built: Vec<(Plan, [f64; 2])> = held.into_iter().filter_map(|(p, r)| Some((p, r.ok()?))).collect();
@@ -127,28 +140,54 @@ pub(in super::super) fn build(
 struct Pass<'a> {
     report: ReinforcementReport,
     unresolved: &'a [(f64, f64)],
+    /// `(lat, lon)` of the stretches slowed where tracks cross level.
+    slowed: Vec<(f64, f64)>,
     /// The game's tracks, each run of linked tracks a line (Mercator).
     lines: Vec<Line>,
 }
 
-/// Whether the station of `plan` came out as planned, with the main track's
-/// tightest radius (m) before and after, else why not.
-fn check(before: &Pass, after: &Pass, plan: &Plan) -> std::result::Result<[f64; 2], String> {
+/// Whether the station of `plan` came out as planned, with `added` new
+/// platform tracks in all, with the main track's tightest radius (m) before
+/// and after, else why not.
+fn check(before: &Pass, after: &Pass, plan: &Plan, added: usize) -> std::result::Result<[f64; 2], String> {
     let (Some(was), Some(now)) = (find(&before.report, &plan.station, plan.at), find(&after.report, &plan.station, plan.at)) else { return Err(NOT_FOUND.into()) };
     let (was, now) = (&before.report.stations[was], &after.report.stations[now]);
     let near = |list: &[(f64, f64)]| list.iter().filter(|&&p| ground_gap(p, plan.at) <= CHECK_RADIUS).count();
     let (Some(r0), Some(r1)) = (main_radius(&before.lines, plan), main_radius(&after.lines, plan)) else { return Err(MAIN_LOST.into()) };
-    if now.platform_tracks != was.platform_tracks + 1 {
+    if now.platform_tracks != was.platform_tracks + added {
         Err(PLATFORM_ELSEWHERE.into())
-    } else if !now.rows.iter().any(|r| r.status == STATUS_PASSING) {
-        Err(STILL_NO_PASSING.into())
+    } else if !now.rows.iter().any(|r| works(r, plan)) {
+        Err(if plan.toward.is_some() { STILL_NO_OVERTAKING } else { STILL_NO_PASSING }.into())
     } else if near(after.unresolved) > near(before.unresolved) {
         Err(MORE_UNRESOLVED.into())
+    } else if near(&after.slowed) > near(&before.slowed) {
+        Err(MORE_SLOWED.into())
     } else if r1 < r0.min(STRAIGHT_RADIUS) * (1.0 - RADIUS_TOLERANCE) {
         Err(format!("{MAIN_SLOWER} (최소 곡선반경 {} → {})", radius_text(r0), radius_text(r1)))
     } else {
         Ok([r0, r1])
     }
+}
+
+/// The row is the one `plan` is for, and trains pass or overtake there.
+fn works(row: &DirectionRow, plan: &Plan) -> bool {
+    match &plan.toward {
+        Some(toward) => &row.toward == toward && row.status.starts_with(STATUS_OVERTAKING),
+        None => row.status == STATUS_PASSING,
+    }
+}
+
+/// The row is the one `toward` names, with what it lacked.
+fn lacked(row: &DirectionRow, toward: Option<&String>) -> bool {
+    match toward {
+        Some(toward) => &row.toward == toward && row.status.starts_with(STATUS_NO_OVERTAKING),
+        None => row.status == STATUS_NO_LOOP,
+    }
+}
+
+/// Where an import slows tracks down for level crossings.
+fn slowed(out: &ImportOutput) -> Vec<(f64, f64)> {
+    out.report.downgrades.iter().map(|d| (d.lat, d.lon)).collect()
 }
 
 /// The game's tracks of an import, each run of linked tracks a line.
@@ -207,7 +246,7 @@ fn finished(mut out: ImportOutput, built: &[(Plan, [f64; 2])], refused: &[Refusa
     for (k, v) in &mut report.basis {
         match k.as_str() {
             BASIS_INPUT => if let Some(input) = &input { v.clone_from(input); },
-            BASIS_MODE => *v = format!("자동 건설 1차 (단선 역 교행선만) — 건설 {}곳, 만들지 않음 {}곳", built.len(), refused.len()),
+            BASIS_MODE => *v = format!("{MODE} — 건설 {}곳, 만들지 않음 {}곳", built.len(), refused.len()),
             _ => {}
         }
     }
@@ -217,17 +256,22 @@ fn finished(mut out: ImportOutput, built: &[(Plan, [f64; 2])], refused: &[Refusa
             "새 분기: 곡선반경 ≈{LOOP_RADIUS:.0} m (같은 방법으로 잰 템플릿 ≈970–1040 m보다 완만) → 추정 ≈110 km/h 이상, 게임 미검증 / 본선: 최소 곡선반경 {} → {} (선로 위치 그대로, 분기점만 추가) → 속도 유지",
             radius_text(*r0), radius_text(*r1),
         );
-        report.stations[i].rows.iter_mut().filter(|r| r.status == STATUS_PASSING).for_each(|row| {
-            row.plan = BUILT_PLAN.into();
-            row.template = BUILT_TEMPLATE.into();
+        let (text, template, direction) = match (&plan.toward, plan.platform.is_some()) {
+            (None, _) => (BUILT_PLAN.to_string(), BUILT_TEMPLATE, LOOP_DIRECTION),
+            (Some(_), true) => (format!("{BUILT_SIDING}{BUILT_SIDING_PLATFORM}"), BUILT_SIDING_TEMPLATE, SIDING_DIRECTION),
+            (Some(_), false) => (format!("{BUILT_SIDING}{BUILT_SIDING_SHARED}"), BUILT_SIDING_TEMPLATE, SIDING_DIRECTION),
+        };
+        report.stations[i].rows.iter_mut().filter(|r| works(r, plan)).for_each(|row| {
+            row.plan.clone_from(&text);
+            row.template = template.into();
             row.branch_speed.clone_from(&speed);
-            row.reasons = BUILT_REASONS.map(String::from).to_vec();
+            row.reasons = vec![UNCHECKED.into(), direction.into()];
         });
-        report.built.push(plan.station.clone());
+        report.built.push(plan.toward.as_ref().map_or_else(|| plan.station.clone(), |t| format!("{} → {t}", plan.station)));
     }
     for r in refused {
         let Some(i) = find(report, &r.station, r.at) else { continue };
-        report.stations[i].rows.iter_mut().filter(|row| row.status == STATUS_NO_LOOP).for_each(|row| {
+        report.stations[i].rows.iter_mut().filter(|row| lacked(row, r.toward.as_ref())).for_each(|row| {
             row.plan = format!("만들지 않음 — {}", r.reason);
             row.reasons.insert(0, r.reason.clone());
         });

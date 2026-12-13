@@ -4,7 +4,8 @@
 //! stub-end station has enough platform tracks, and what would have to be
 //! built. Judged on the tracks about to be written, from how they connect,
 //! not from station importance. Analysis only unless building is chosen;
-//! then, for now, single-track stations without a passing loop get one.
+//! then, for now, single-track stations without a passing loop get one, and
+//! each direction of a double-track station without a passing siding one.
 
 mod construction;
 mod graph;
@@ -31,7 +32,7 @@ use super::platforms::Stretch;
 use super::settings::ImportExtras;
 use super::signals::Lines;
 use graph::Graph;
-use station::Station;
+use station::{Station, Want};
 
 /// Stations this close (m) to a single-track line lie on it.
 const ON_LINE: f64 = 100.0;
@@ -39,6 +40,7 @@ const ON_LINE: f64 = 100.0;
 const MIN_BOTTLENECK_LINE: f64 = 1000.0;
 const TEMPLATE_NAME: &str = "Lagcom's Standard Stations (Right Hand), 파일 버전 71";
 const STATUS_PASSING: &str = "교행 가능";
+const STATUS_OVERTAKING: &str = "추월 가능";
 const STATUS_NO_OVERTAKING: &str = "추월 불가";
 /// Single track station that has no loop to pass on.
 const STATUS_NO_LOOP: &str = "교행 불가 (교행선 없음)";
@@ -78,10 +80,8 @@ pub(super) fn analyse(inputs: &Inputs) -> (ReinforcementReport, Plans) {
         .unzip();
     let mut plans = Plans::default();
     if inputs.build {
-        for (station, through) in stations.iter().zip(&wanted) {
-            let Some(through) = through else { continue };
-            plans.add(construction::plan_loop(inputs, &station.name, station.centre, through)
-                .map_err(|reason| rounds::Refusal { station: station.name.clone(), at: lat_lon(station.centre), reason }));
+        for (station, want) in stations.iter().zip(&wanted).flat_map(|(s, wants)| wants.iter().map(move |w| (s, w))) {
+            plans.add(plan(inputs, station, want));
         }
     }
     let unmet = analysed.iter().flat_map(|s| s.rows.iter()
@@ -101,6 +101,19 @@ pub(super) fn analyse(inputs: &Inputs) -> (ReinforcementReport, Plans) {
     (report, plans)
 }
 
+/// The plan for what `station` wants, or why there is none.
+fn plan(inputs: &Inputs, station: &Station, want: &Want) -> Result<construction::Plan, rounds::Refusal> {
+    let refusal = |toward: Option<&String>, reason: String| rounds::Refusal { station: station.name.clone(), at: lat_lon(station.centre), toward: toward.cloned(), reason };
+    match want {
+        Want::Loop(through) => construction::plan_loop(inputs, &station.name, station.centre, through).map_err(|r| refusal(None, r)),
+        Want::Siding { toward, stop, dir } => {
+            let platforms: Vec<&Stretch> = station.members.iter().map(|&i| &inputs.stretches[i]).filter(|p| p.category == Category::Rail).collect();
+            construction::plan_siding(inputs, &station.name, station.centre, toward, stop, *dir, &platforms).map_err(|r| refusal(Some(toward), r))
+        }
+        Want::Later { toward, reason } => Err(refusal(Some(toward), (*reason).to_string())),
+    }
+}
+
 /// What the analysis was based on, to tell later whether it still holds.
 fn basis(inputs: &Inputs) -> Vec<(String, String)> {
     let s = &inputs.extras.settings;
@@ -116,7 +129,7 @@ fn basis(inputs: &Inputs) -> Vec<(String, String)> {
         ("가까운 역 사이 연속 4선화", joined),
         ("통행 방향", side.to_string()),
         ("템플릿", TEMPLATE_NAME.to_string()),
-        ("모드", if inputs.build { "자동 건설 1차 (단선 역 교행선만)" } else { "분석만 (시설은 바꾸지 않음)" }.to_string()),
+        ("모드", if inputs.build { "자동 건설 (단선 역 교행선·복선 역 대피선)" } else { "분석만 (시설은 바꾸지 않음)" }.to_string()),
         ("건물", "건물 충돌 미검사".to_string()),
         ("도로·물", "조회 안 함 — 공간 미검증".to_string()),
         ("RB 종착 후보", "노선(route=train) 정보를 받지 않아 판정 안 함".to_string()),

@@ -414,3 +414,87 @@ fn no_point_of_a_new_loop_lies_within_the_overlap_distance_of_the_main_track() {
         .collect();
     assert!(main.len() > 2 && near.is_empty(), "loop points beside the main track at {near:?}");
 }
+
+/// A 6 km double track (5 m apart) with one stop "측면역" whose two side
+/// platforms lie just outside the main tracks.
+fn double_line_with_side_platforms() -> String {
+    let mut el = Vec::new();
+    track(&mut el, 1, 1000, 0.0, 6000.0, 0.0);
+    track(&mut el, 2, 2000, 0.0, 6000.0, 5.0);
+    platform(&mut el, 50, 2800.0, 3200.0, -1.7, -4.7);
+    platform(&mut el, 51, 2800.0, 3200.0, 6.7, 9.7);
+    stop_area(&mut el, 60, &[50, 51], "측면역");
+    json!({"elements": el}).to_string()
+}
+
+/// Places `(north, east)` in metres.
+type Points = Vec<(f64, f64)>;
+
+/// Points of the built blueprint, `(north, east)` metres, that lie off the
+/// two main tracks (the lines running the whole 6 km, which the import
+/// spreads a little) but within the game's overlap distance of one, and
+/// those between them.
+fn crowding(out: &ImportOutput) -> (Points, Points) {
+    let lines = places(out, 1);
+    let mains: Vec<f64> = lines.iter()
+        .filter(|l| l.iter().any(|p| p.1 < 1.0) && l.iter().any(|p| p.1 > 5999.0))
+        .map(|l| l.iter().map(|p| p.0).sum::<f64>() / l.len() as f64)
+        .collect();
+    assert_eq!(mains.len(), 2, "{mains:?}");
+    let (low, high) = (mains[0].min(mains[1]), mains[0].max(mains[1]));
+    let points: Points = lines.into_iter().flatten().collect();
+    let gap = |p: &(f64, f64)| (p.0 - low).abs().min((p.0 - high).abs());
+    let near = points.iter().filter(|p| (SAME_PLACE..OVERLAP_DISTANCE).contains(&gap(p))).copied().collect();
+    let between = points.iter().filter(|p| p.0 > low + SAME_PLACE && p.0 < high - SAME_PLACE).copied().collect();
+    (near, between)
+}
+
+#[test]
+fn a_double_track_station_without_sidings_gets_one_each_way_outside() {
+    for left_hand in [false, true] {
+        let json = double_line();
+        let out = import(&json, &building(left_hand));
+        let report = out.report.reinforcement.as_ref().expect("analysis asked for");
+        let plain = station(report, "통과역");
+        assert_eq!(statuses(plain), ["추월 가능", "추월 가능"], "left hand {left_hand}: {plain:#?}");
+        assert_eq!(plain.platform_tracks, 4, "{plain:#?}");
+        assert!(plain.rows.iter().all(|r| r.plan.starts_with("대피선 1선") && r.plan.ends_with("새 승강장 1개")), "{plain:#?}");
+        assert!(plain.rows.iter().all(|r| r.reasons.iter().any(|x| x.contains("진행 방향")) && r.branch_speed.contains("본선")), "{plain:#?}");
+        assert_eq!(report.built.len(), 2, "{:?}", report.built);
+        assert!(report.built.iter().all(|b| b.starts_with("통과역 → ")), "{:?}", report.built);
+        assert_eq!(statuses(station(report, "대피역")), ["추월 가능", "추월 가능"]);
+        let (near, between) = crowding(&out);
+        assert!(near.is_empty() && between.is_empty(), "points near the main tracks {near:?}, between them {between:?}");
+        // Nothing existing moves, and building again adds nothing more.
+        let before = places(&import(&json, &extras(true)), 1);
+        let after = places(&out, CURVE_SAMPLES);
+        let kept = |p: &(f64, f64)| after.iter().any(|line| line.windows(2).any(|w| to_segment(*p, w[0], w[1]) < SAME_PLACE));
+        let moved: Vec<&(f64, f64)> = before.iter().flatten().filter(|p| !kept(p)).collect();
+        assert!(moved.is_empty(), "existing tracks moved at {moved:?}");
+        assert_eq!(layout(&out), layout(&import(&json, &building(left_hand))));
+    }
+}
+
+#[test]
+fn a_siding_beyond_a_side_platform_makes_it_an_island() {
+    let out = import(&double_line_with_side_platforms(), &building(false));
+    let report = out.report.reinforcement.as_ref().expect("analysis asked for");
+    let stop = station(report, "측면역");
+    assert_eq!(statuses(stop), ["추월 가능", "추월 가능"], "{stop:#?}");
+    assert_eq!(stop.platform_tracks, 4, "{stop:#?}");
+    assert!(stop.rows.iter().all(|r| r.plan.ends_with("섬식으로 함께 씀")), "{stop:#?}");
+    // Each siding runs past its platform's far edge.
+    let points: Vec<(f64, f64)> = places(&out, 1).into_iter().flatten().filter(|p| (2900.0..3100.0).contains(&p.1)).collect();
+    assert!(points.iter().any(|p| p.0 < -4.7 - 1.0) && points.iter().any(|p| p.0 > 9.7 + 1.0), "{points:?}");
+    let (near, between) = crowding(&out);
+    assert!(near.is_empty() && between.is_empty(), "points near the main tracks {near:?}, between them {between:?}");
+}
+
+#[test]
+fn a_station_that_lets_trains_overtake_gets_no_siding() {
+    let json = double_line();
+    let out = import(&json, &building(false));
+    let report = out.report.reinforcement.as_ref().expect("analysis asked for");
+    assert!(report.built.iter().all(|b| !b.starts_with("대피역")), "{:?}", report.built);
+    assert!(station(report, "대피역").rows.iter().all(|r| r.plan == "그대로"), "{report:#?}");
+}

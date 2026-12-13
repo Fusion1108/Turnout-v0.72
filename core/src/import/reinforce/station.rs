@@ -11,7 +11,7 @@ use super::super::signals::{direction_conflict, local_directions};
 use super::graph::{dot, Graph, Leg, Pos};
 use super::passing::{check, middle, platform_end, point, Check};
 use super::report::{DirectionRow, StationAnalysis};
-use super::{ground_gap, inside, lat_lon, Inputs, STATUS_NO_LOOP, STATUS_NO_OVERTAKING, STATUS_PASSING, UNNAMED};
+use super::{ground_gap, inside, lat_lon, Inputs, STATUS_NO_LOOP, STATUS_NO_OVERTAKING, STATUS_OVERTAKING, STATUS_PASSING, UNNAMED};
 
 pub(super) const SECTION_DOUBLE: &str = "복선";
 pub(super) const SECTION_SINGLE: &str = "단선";
@@ -73,7 +73,20 @@ const PARALLEL_BEYOND: f64 = 1000.0;
 const STATUS_OWN_TRACK: &str = "추월 가능 (옆 선로로 통과)";
 /// Where a faster train stops when its way passes no platform.
 const NO_FAST_STOP: &str = "통과 경로에 승강장 없음 — RB와 같은 승강장";
+const LATER_NO_STOP: &str = "이 방향 정차 승강장 없음 — 이 단계에서 만들지 않음";
+const LATER_JOINT: &str = "이웃 역과 공동 설계 (연속 4선) — 다음 단계에서 만듦";
 const NEW_SIGNALS: &str = "새 분기 앞 진입 신호·새 선로 출발 신호·일방통행 신호 추가, 이어지는 본선 신호 재배치 필요 (3단계에서 계산)";
+
+/// What a station wants built.
+pub(super) enum Want<'a> {
+    /// A passing loop beside its through platforms (single track).
+    Loop(Vec<&'a Stretch>),
+    /// A passing siding for trains stopping at `stop` on their way `dir`
+    /// along its track towards `toward` (double track).
+    Siding { toward: String, stop: Stretch, dir: i8 },
+    /// Something this stage does not build, and why.
+    Later { toward: String, reason: &'static str },
+}
 
 /// A station of the import as the analysis sees it.
 pub(super) struct Station {
@@ -135,7 +148,7 @@ struct Look<'a> {
 
 /// The analysis of station `index`, and its through platforms when it is a
 /// single-track station that wants a passing loop.
-pub(super) fn analyse<'a>(inputs: &'a Inputs<'a>, [g, two_way]: [&'a Graph<'a>; 2], stations: &'a [Station], index: usize) -> (StationAnalysis, Option<Vec<&'a Stretch>>) {
+pub(super) fn analyse<'a>(inputs: &'a Inputs<'a>, [g, two_way]: [&'a Graph<'a>; 2], stations: &'a [Station], index: usize) -> (StationAnalysis, Vec<Want<'a>>) {
     let platforms: Vec<&Stretch> = stations[index].members.iter().map(|&i| &inputs.stretches[i])
         .filter(|s| s.category == Category::Rail)
         .collect();
@@ -150,7 +163,7 @@ pub(super) fn analyse<'a>(inputs: &'a Inputs<'a>, [g, two_way]: [&'a Graph<'a>; 
 }
 
 impl<'a> Look<'a> {
-    fn run(&self) -> (StationAnalysis, Option<Vec<&'a Stretch>>) {
+    fn run(&self) -> (StationAnalysis, Vec<Want<'a>>) {
         let station = &self.stations[self.index];
         let (lat, lon) = lat_lon(station.centre);
         let ends: Vec<[End; 2]> = self.platforms.iter().map(|p| [1, -1].map(|s| self.end(p, s, PROBE_BEYOND))).collect();
@@ -179,11 +192,11 @@ impl<'a> Look<'a> {
             _ => SECTION_UNCERTAIN,
         };
         let double_side = open_sides.iter().zip(&side_kinds).find(|(_, kind)| **kind == SECTION_DOUBLE).map(|(&k, _)| [1i8, -1][k]);
-        let rows = if shape == SHAPE_UNKNOWN {
-            vec![self.unknown_row("데이터 부족 (양끝이 막힌 승강장 선로)")]
+        let (rows, mut wants) = if shape == SHAPE_UNKNOWN {
+            (vec![self.unknown_row("데이터 부족 (양끝이 막힌 승강장 선로)")], Vec::new())
         } else {
-            let mut rows = if through.is_empty() { Vec::new() } else if cut.contains(&true) {
-                vec![self.unknown_row("경계 걸림 (선로가 받은 지도 밖으로 이어짐)")]
+            let (mut rows, wants) = if through.is_empty() { (Vec::new(), Vec::new()) } else if cut.contains(&true) {
+                (vec![self.unknown_row("경계 걸림 (선로가 받은 지도 밖으로 이어짐)")], Vec::new())
             } else {
                 self.through_rows(&through, section, double_side)
             };
@@ -196,9 +209,11 @@ impl<'a> Look<'a> {
                     self.stub_row(&parts, stub_side, &sides[k])
                 });
             }
-            rows
+            (rows, wants)
         };
-        let wants_loop = rows.iter().any(|r| r.status == STATUS_NO_LOOP && r.reasons.first().is_none_or(|r| r != REASON_EDGE));
+        if rows.iter().any(|r| r.status == STATUS_NO_LOOP && !at_edge(r)) {
+            wants.push(Want::Loop(through));
+        }
         let analysis = StationAnalysis {
             name: station.name.clone(),
             lat,
@@ -211,7 +226,7 @@ impl<'a> Look<'a> {
             conflict: self.conflict(),
             rows,
         };
-        (analysis, wants_loop.then_some(through))
+        (analysis, wants)
     }
 
     /// The way along platform `p`'s route that points to side `s` of the station.
@@ -328,13 +343,15 @@ impl<'a> Look<'a> {
     /// Rows of the through platforms. Where double track meets single, trains
     /// heading to the double side are checked for overtaking, and those
     /// heading to the single side for passing opposing trains.
-    fn through_rows(&self, through: &[&Stretch], section: &str, double_side: Option<i8>) -> Vec<DirectionRow> {
-        match (section, double_side) {
-            (SECTION_DOUBLE, _) => [1, -1].map(|s| self.overtaking_row(through, s)).to_vec(),
-            (SECTION_SINGLE, _) => vec![self.passing_row(through)],
-            (SECTION_BORDER, Some(s)) => vec![self.overtaking_row(through, s), self.border_row(through, -s)],
-            _ => vec![self.unknown_row(SECTION_UNKNOWN_REASON)],
-        }
+    fn through_rows(&self, through: &[&Stretch], section: &str, double_side: Option<i8>) -> (Vec<DirectionRow>, Vec<Want<'a>>) {
+        let rows = match (section, double_side) {
+            (SECTION_DOUBLE, _) => [1, -1].map(|s| self.overtaking_row(through, s)).into_iter().collect(),
+            (SECTION_SINGLE, _) => vec![(self.passing_row(through), None)],
+            (SECTION_BORDER, Some(s)) => vec![self.overtaking_row(through, s), (self.border_row(through, -s), None)],
+            _ => vec![(self.unknown_row(SECTION_UNKNOWN_REASON), None)],
+        };
+        let (rows, wants): (Vec<DirectionRow>, Vec<Option<Want<'a>>>) = rows.into_iter().unzip();
+        (rows, wants.into_iter().flatten().collect())
     }
 
     /// Platforms of `through` trains running as `g` has them can stop at
@@ -346,7 +363,8 @@ impl<'a> Look<'a> {
         })).collect()
     }
 
-    fn overtaking_row(&self, through: &[&Stretch], s: i8) -> DirectionRow {
+    /// The row of trains heading to side `s`, and the siding it wants.
+    fn overtaking_row(&self, through: &[&Stretch], s: i8) -> (DirectionRow, Option<Want<'a>>) {
         let toward = self.toward(s);
         let candidates = self.stopping(self.g, through, Some(s));
         let checks: Vec<(Stretch, i8, Check)> = candidates.into_iter().map(|(p, dir)| { let c = check(self.g, &p, dir, false); (p, dir, c) }).collect();
@@ -354,29 +372,29 @@ impl<'a> Look<'a> {
         let base = DirectionRow { toward: toward.clone(), waiting_m: waiting_on_loops(&checks), rule: "(2) 복선 통과식 역".into(), ..DirectionRow::default() };
         if let Some((p, dir, c)) = checks.iter().find(|(p, _, c)| c.bypass.is_some() && fits(p, c)) {
             let legs = &c.bypass.as_ref().expect("checked").0;
-            return self.kept(DirectionRow {
-                status: "추월 가능".into(),
+            return (self.kept(DirectionRow {
+                status: STATUS_OVERTAKING.into(),
                 waiting_m: Some(c.waiting.round()),
                 rb_stop: self.stop_text(p, *dir, &toward),
                 fast_path: self.way_text(legs),
                 fast_stop: self.fast_stop(legs),
                 ..base
-            });
+            }), None);
         }
         if let Some((p, dir, track)) = checks.iter().filter(|(p, _, c)| fits(p, c))
             .find_map(|(p, dir, _)| self.parallel_track(p, *dir).map(|t| (p, dir, t)))
         {
             let at = Pos { route: track.route, d: track.along, dir: 1 };
-            return self.kept(DirectionRow {
+            return (self.kept(DirectionRow {
                 status: STATUS_OWN_TRACK.into(),
                 rb_stop: self.stop_text(p, *dir, &toward),
                 fast_path: self.place_text(at),
                 fast_stop: self.platforms.iter().find(|q| q.route == track.route).map_or_else(|| NO_FAST_STOP.into(), |q| self.label(q)),
                 ..base
-            });
+            }), None);
         }
         if checks.iter().any(|c| c.2.bypass.is_some()) {
-            return self.too_short(DirectionRow { status: format!("{STATUS_NO_OVERTAKING} (유효 길이 부족)"), ..base });
+            return (self.too_short(DirectionRow { status: format!("{STATUS_NO_OVERTAKING} (유효 길이 부족)"), ..base }), None);
         }
         let status = if checks.is_empty() { "(이 방향 정차 승강장 없음)" } else { "(대피선 없음)" };
         let joint = checks.first().and_then(|(p, dir, _)| self.joint(p, *dir));
@@ -388,11 +406,18 @@ impl<'a> Look<'a> {
             plan: "이 방향에 부본선 1선 추가 (3단계에서 건설)".into(),
             ..base
         };
-        if let Some(j) = joint {
+        if let Some(j) = &joint {
             row.rule = "(2) 복선 통과식 역 + (3) 이웃 역 공동 설계".into();
             row.plan = format!("{} — {j}", row.plan);
         }
-        self.planned(row, through)
+        let row = self.planned(row, through);
+        let want = match (checks.first(), joint) {
+            _ if at_edge(&row) => None,
+            (None, _) => Some(Want::Later { toward, reason: LATER_NO_STOP }),
+            (Some(_), Some(_)) => Some(Want::Later { toward, reason: LATER_JOINT }),
+            (Some((p, dir, _)), None) => Some(Want::Siding { toward, stop: p.clone(), dir: *dir }),
+        };
+        (row, want)
     }
 
     fn passing_row(&self, through: &[&Stretch]) -> DirectionRow {
@@ -648,6 +673,11 @@ impl<'a> Look<'a> {
     fn length(&self) -> f64 {
         self.inputs.extras.settings.rail_platform_length_m
     }
+}
+
+/// The row is not built for running past the end of the data.
+fn at_edge(row: &DirectionRow) -> bool {
+    row.reasons.first().is_some_and(|r| r == REASON_EDGE)
 }
 
 /// The longest room to wait on a platform track another train can get
