@@ -681,3 +681,23 @@ fn crowded_switches_leave_no_short_piece_of_the_main() {
     let shortest = pieces.iter().copied().fold(f64::INFINITY, f64::min);
     assert!(shortest >= GAME_MIN_CURVE, "shortest piece {shortest:.2} m of {pieces:?}");
 }
+
+/// A main track of few OSM nodes, and a long loop of many nodes that leaves
+/// it at one of its nodes and rejoins it at another.
+fn loop_of_more_nodes_than_its_main() -> String {
+    let mut el: Vec<Value> = (0..=10u32).map(|i| node(1000 + u64::from(i), f64::from(i) * 200.0, 0.0, &json!({}))).collect();
+    let bends: Vec<u64> = (1..40u32).map(|i| 5000 + u64::from(i)).collect();
+    el.extend(bends.iter().zip(1u32..).map(|(&id, i)| node(id, 600.0 + f64::from(i) * 20.0, 5.0, &json!({}))));
+    let rail = json!({"railway": "rail", "maxspeed": "80"});
+    let main: Vec<u64> = (1000..=1010).collect();
+    let side: Vec<u64> = std::iter::once(1003).chain(bends).chain([1007]).collect();
+    el.push(way(1, &main, &rail));
+    el.push(way(2, &side, &rail));
+    json!({"elements": el}).to_string()
+}
+
+#[test]
+fn a_loop_of_more_nodes_than_its_main_joins_it_at_both_ends() {
+    let (_, clip) = import(&loop_of_more_nodes_than_its_main(), &full());
+    assert_eq!(clip.tracks.iter().filter(|t| t.attached_to_id != 0).count(), 2);
+}

@@ -494,14 +494,16 @@ fn merge_ways_into_routes(osm: &OsmData) -> RouteData {
         }).collect()
     }).collect();
 
-    // Junction ownership: first (longest) route through each junction owns it
+    // Junction ownership: the first (longest) route passing through each junction
+    // owns it, so the routes ending there have a track to join; a junction no
+    // route passes through goes to the first route ending there.
+    let passing = routes.iter().enumerate()
+        .flat_map(|(ri, route)| route.iter().skip(1).take(route.len().saturating_sub(2)).map(move |&nid| (nid, ri)));
+    let ending = routes.iter().enumerate()
+        .flat_map(|(ri, route)| [route.first(), route.last()].into_iter().flatten().map(move |&nid| (nid, ri)));
     let mut junction_owner: HashMap<u64, usize> = HashMap::new();
-    for (ri, route) in routes.iter().enumerate() {
-        for &nid in route {
-            if junction_nodes.contains(&nid) {
-                junction_owner.entry(nid).or_insert(ri);
-            }
-        }
+    for (nid, ri) in passing.chain(ending).filter(|(nid, _)| junction_nodes.contains(nid)) {
+        junction_owner.entry(nid).or_insert(ri);
     }
 
     RouteData { routes, route_coords, junction_nodes, junction_owner }
