@@ -51,8 +51,7 @@ const TOO_MANY_ROUNDS: &str = "검증 반복 한도 초과";
 const OVERLAPS: &str = "다른 역의 새 시설과 겹침";
 const BUILT_PLAN: &str = "교행선 1선·분기 2개·승강장 1개 자동 건설 (건설 후 다시 분석: 교행 가능)";
 const BUILT_TEMPLATE: &str = "Standard Island 간격 + 양끝 단선↔2선 분기 (2-Bypass 분기 모양 차용, 실제 선로 따라 휨)";
-const BUILT_UNCHECKED: &str = "건물은 확인하지 않음";
-const BUILT_DIRECTION: &str = "본선은 단선 그대로라 방향 태그 없음 (교행선에만 방향 태그)";
+const BUILT_REASONS: [&str; 2] = ["도로·물·건물 미검사 — 게임에서 건설 가능 여부 미확인", "본선은 단선 그대로라 방향 태그 없음 (교행선에만 방향 태그)"];
 
 /// A station whose loop is not built, and why.
 #[derive(Debug, Clone)]
@@ -200,17 +199,6 @@ fn find(report: &ReinforcementReport, name: &str, at: (f64, f64)) -> Option<usiz
         .map(|(_, i)| i)
 }
 
-/// What the OSM check found for a built loop crossing `crossings` roads and
-/// waterways with the main track, and what is left to the game.
-fn built_reasons(crossings: usize) -> Vec<String> {
-    let shared = if crossings > 0 { format!(" (본선과 함께 건너는 건널목·물길 {crossings}곳)") } else { String::new() };
-    vec![
-        format!("OSM 확인: 도로·물과 겹치지 않음{shared} — 게임에서 지을 수 있는지는 게임에서 확인"),
-        BUILT_UNCHECKED.into(),
-        BUILT_DIRECTION.into(),
-    ]
-}
-
 /// The import `out` with what was built, with the main track's tightest
 /// radius before and after, and what was not, written into its report.
 fn finished(mut out: ImportOutput, built: &[(Plan, [f64; 2])], refused: &[Refusal], first: &ReinforcementReport) -> ImportOutput {
@@ -233,7 +221,7 @@ fn finished(mut out: ImportOutput, built: &[(Plan, [f64; 2])], refused: &[Refusa
             row.plan = BUILT_PLAN.into();
             row.template = BUILT_TEMPLATE.into();
             row.branch_speed.clone_from(&speed);
-            row.reasons = built_reasons(plan.crossings);
+            row.reasons = BUILT_REASONS.map(String::from).to_vec();
         });
         report.built.push(plan.station.clone());
     }

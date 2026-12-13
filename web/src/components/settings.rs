@@ -67,7 +67,7 @@ pub fn Settings(
                 </li>
                 <Show when=reinforce_on>
                     <li class="sub-option" on:click=move |_| set_analysis_only.update(|v| *v = !*v)
-                        title="끄면 교행선이 없는 단선 역에 교행선과 승강장을 자동으로 만듭니다 (3단계 1차: 단선 역 교행선만). 이때 도로·물 자료를 함께 받아 겹치는 곳은 짓지 않습니다"
+                        title="끄면 교행선이 없는 단선 역에 교행선과 승강장을 자동으로 만듭니다 (3단계 1차: 단선 역 교행선만)"
                     >
                         <i class=move || if analysis_only.get() { "fa-solid fa-square-check" } else { "fa-regular fa-square" }></i>
                         <span class="label">"분석만 하기(건설 안 함)"</span>

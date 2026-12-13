@@ -30,14 +30,12 @@ struct Part {
     deferred: bool,
 }
 
-/// The Overpass data of `(south, west, north, east)`, with roads and water
-/// whatever the map layers say when `roads_and_water`, reporting progress on `status`.
-pub async fn fetch_area(bbox: Bbox, roads_and_water: bool, status: WriteSignal<String>) -> Result<String, String> {
+/// The Overpass data of `(south, west, north, east)`, reporting progress on `status`.
+pub async fn fetch_area(bbox: Bbox, status: WriteSignal<String>) -> Result<String, String> {
     let settings = crate::components::app_settings::load_settings().await;
-    let layers = if roads_and_water { settings.region_file.layers.with_roads_and_water() } else { settings.region_file.layers };
     if settings.region_file.path.is_some() {
         status.set("지역 파일에서 읽는 중...".into());
-        match crate::tauri::read_region_file(bbox, roads_and_water).await {
+        match crate::tauri::read_region_file(bbox).await {
             Ok(Some(json)) => return Ok(json),
             Ok(None) => status.set("파일 범위 밖이거나 범위가 없어 Overpass에서 받는 중...".into()),
             Err(e) => status.set(format!("지역 파일을 읽을 수 없어 Overpass에서 받는 중: {e}")),
@@ -52,7 +50,7 @@ pub async fn fetch_area(bbox: Bbox, roads_and_water: bool, status: WriteSignal<S
         if in_parts || part.depth > 0 {
             status.set(format!("영역이 커서 나눠 받는 중... {}개 완료, {}개 남음", done.len(), pending.len() + 1));
         }
-        match crate::tauri::fetch_overpass(&layers.query(timeout, part.area)).await {
+        match crate::tauri::fetch_overpass(&settings.region_file.layers.query(timeout, part.area)).await {
             Ok(json) => {
                 done.push(json);
                 busy_waits = 0;

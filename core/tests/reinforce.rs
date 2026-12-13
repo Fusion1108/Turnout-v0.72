@@ -338,7 +338,7 @@ fn each_direction_is_named_by_the_next_station_along_the_tracks() {
 
 fn building(left_hand: bool) -> ImportExtras {
     let mut e = extras(true);
-    e.reinforce = Some(ReinforceOptions { analysis_only: false, roads_and_water: true, ..ReinforceOptions::default() });
+    e.reinforce = Some(ReinforceOptions { analysis_only: false, ..ReinforceOptions::default() });
     e.settings.left_hand_traffic = left_hand;
     e
 }
@@ -395,70 +395,6 @@ fn no_loop_is_built_where_other_tracks_leave_no_room() {
     assert!(report.built.is_empty(), "{report:#?}");
     let halt = station(&report, "간이역");
     assert!(halt.rows.iter().all(|r| r.plan.starts_with("만들지 않음") && r.reasons[0].starts_with("공간 부족")), "{halt:#?}");
-}
-
-/// The tags of a straight way and its ends `(east, north)`.
-type Straight = (Value, (f64, f64), (f64, f64));
-
-/// `single_line` with these ways.
-fn single_line_with(ways: &[Straight]) -> String {
-    let mut el: Vec<Value> = serde_json::from_str::<Value>(&single_line()).expect("json")["elements"].as_array().expect("elements").clone();
-    for (i, (tags, a, b)) in ways.iter().enumerate() {
-        let first = 9500 + 2 * i as u64;
-        el.extend([node(first, a.0, a.1), node(first + 1, b.0, b.1)]);
-        el.push(way(95 + i as u64, &[first, first + 1], tags));
-    }
-    json!({"elements": el}).to_string()
-}
-
-fn refusals(json: &str, extras: &ImportExtras) -> Vec<String> {
-    let report = import(json, extras).report.reinforcement.expect("analysis asked for");
-    assert!(report.built.is_empty(), "{report:#?}");
-    station(&report, "간이역").rows.iter().map(|r| r.plan.clone()).collect()
-}
-
-#[test]
-fn no_loop_is_built_without_road_and_water_data() {
-    let mut e = building(false);
-    e.reinforce = Some(ReinforceOptions { analysis_only: false, ..ReinforceOptions::default() });
-    let plans = refusals(&single_line(), &e);
-    assert!(plans.iter().all(|p| p.contains("도로·물 자료 없음")), "{plans:?}");
-}
-
-#[test]
-fn no_loop_is_built_over_ditches_beside_the_track() {
-    let ditch = json!({"waterway": "ditch"});
-    // Between the main track and the loop, clear of the new platform.
-    let json = single_line_with(&[(ditch.clone(), (0.0, 4.0), (2000.0, 4.0)), (ditch, (0.0, -4.0), (2000.0, -4.0))]);
-    let plans = refusals(&json, &building(false));
-    assert!(plans.iter().all(|p| p.contains("공간 부족 (물·수로 ditch)")), "{plans:?}");
-}
-
-#[test]
-fn a_ditch_in_a_culvert_or_a_road_on_a_bridge_is_no_obstacle() {
-    let json = single_line_with(&[
-        (json!({"waterway": "ditch", "tunnel": "culvert"}), (0.0, 8.0), (2000.0, 8.0)),
-        (json!({"highway": "primary", "bridge": "yes", "layer": "1"}), (0.0, -8.0), (2000.0, -8.0)),
-    ]);
-    let report = import(&json, &building(false)).report.reinforcement.expect("analysis asked for");
-    assert_eq!(report.built, ["간이역"], "{report:#?}");
-}
-
-#[test]
-fn a_loop_crosses_a_road_only_where_the_main_track_does() {
-    let road = json!({"highway": "unclassified"});
-    // Split at the level crossing, as OSM has it.
-    let json = single_line_with(&[(road.clone(), (1250.0, -50.0), (1250.0, 0.0)), (road.clone(), (1250.0, 0.0), (1250.0, 50.0))]);
-    let report = import(&json, &building(false)).report.reinforcement.expect("analysis asked for");
-    assert_eq!(report.built, ["간이역"], "{report:#?}");
-    let reasons = &station(&report, "간이역").rows[0].reasons;
-    assert!(reasons.iter().any(|r| r.contains("건널목·물길 1곳")), "{reasons:?}");
-    let beside = single_line_with(&[(road.clone(), (0.0, 3.0), (2000.0, 3.0)), (json!({"highway": "track"}), (0.0, -3.0), (2000.0, -3.0))]);
-    let plans = refusals(&beside, &building(false));
-    assert!(plans.iter().all(|p| p.contains("공간 부족 (도로 ")), "{plans:?}");
-    let at_platform = single_line_with(&[(road, (1000.0, -50.0), (1000.0, 50.0))]);
-    let plans = refusals(&at_platform, &building(false));
-    assert!(plans.iter().all(|p| p.contains("새 승강장 자리에 도로 unclassified")), "{plans:?}");
 }
 
 #[test]

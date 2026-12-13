@@ -32,12 +32,11 @@ pub async fn pick_region_file(app: tauri::AppHandle) -> Option<String> {
 }
 
 #[tauri::command]
-pub async fn read_region_file(app: tauri::AppHandle, bbox: (f64, f64, f64, f64), roads_and_water: bool) -> CommandResult<Option<String>> {
+pub async fn read_region_file(app: tauri::AppHandle, bbox: (f64, f64, f64, f64)) -> CommandResult<Option<String>> {
     let region = crate::settings::load(&app).region_file;
     let Some(path) = region.path else { return Ok(None) };
-    let layers = if roads_and_water { region.layers.with_roads_and_water() } else { region.layers };
     tauri::async_runtime::spawn_blocking(move || {
-        turnout_core::import::geofabrik::extract(std::path::Path::new(&path), bbox, layers)
+        turnout_core::import::geofabrik::extract(std::path::Path::new(&path), bbox, region.layers)
     }).await.map_err(|e| CommandError::Other(e.to_string()))?.map_err(Into::into)
 }
 

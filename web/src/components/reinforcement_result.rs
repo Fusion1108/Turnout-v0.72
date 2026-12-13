@@ -7,7 +7,7 @@ use turnout_core::import::{DirectionRow, ReinforcementReport, StationAnalysis};
 
 const PERCENT: f64 = 100.0;
 const ANALYSIS_HINT: &str = "분석만 했습니다. 블루프린트의 선로·승강장·신호는 바뀌지 않았고, 결과는 CSV로 블루프린트 폴더에 저장했습니다.";
-const BUILD_HINT: &str = "자동 건설(1차: 단선 역 교행선만)을 켜고 만들었습니다. 기존 선로·승강장은 옮기지 않았고, 도로·물(설정과 상관없이 함께 받음)과 겹치는 곳은 짓지 않았습니다. 결과는 CSV로 블루프린트 폴더에 저장했습니다.";
+const BUILD_HINT: &str = "자동 건설(1차: 단선 역 교행선만)을 켜고 만들었습니다. 기존 선로·승강장은 옮기지 않았고, 결과는 CSV로 블루프린트 폴더에 저장했습니다.";
 
 fn row_item(row: &DirectionRow) -> impl IntoView {
     let flagged = !row.shortfalls.is_empty() || !row.reasons.is_empty();
